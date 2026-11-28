@@ -7,6 +7,33 @@ bare=$2
 shift 2
 echo "$*" >>"$state/calls"
 
+# `api` answers of one commit, already as its `--jq` would leave them.
+if [ "$1" = api ]; then
+	for arg; do
+		case $arg in
+		repos/*/commits/*/check-runs\?*)
+			sha=${arg%/check-runs*}
+			sha=${sha##*/}
+			bucket=$(cat "$state/checks.$sha" "$state/checks" 2>/dev/null | head -n 1)
+			case ${bucket:-pass} in
+			pass) ran='"status":"completed","conclusion":"success"' ;;
+			fail) ran='"status":"completed","conclusion":"failure"' ;;
+			stale) ran='"status":"completed","conclusion":"stale"' ;;
+			*) ran='"status":"in_progress","conclusion":null' ;;
+			esac
+			printf '{"name":"ci",%s,"link":"https://forge.example/actions/runs/7/job/1"}\n' "$ran"
+			exit 0
+			;;
+		repos/*/commits/*/status\?*)
+			cat "$state/statuses" 2>/dev/null || true
+			exit 0
+			;;
+		esac
+	done
+	echo "unknown: $*" >&2
+	exit 2
+fi
+
 verb="$1 $2"
 shift 2
 number= head= base= match= body=
@@ -59,14 +86,16 @@ case $verb in
 	fi
 	;;
 "pr checks")
-	bucket=$(cat "$state/checks" 2>/dev/null || echo pass)
-	printf '[{"name":"ci","bucket":"%s","link":"https://forge.example/actions/runs/7/job/1"}]\n' "$bucket"
-	[ "$bucket" = pass ] || exit 1
+	# What the pull request shows, which may be of another commit than the
+	# one pushed.
+	echo '[{"name":"ci","bucket":"pass","link":""}]'
 	;;
 "run view")
 	echo "the log of the failed check"
 	;;
 "pr merge")
+	# Someone aims the pull request elsewhere just as it is merged.
+	[ ! -f "$state/retarget" ] || cp "$state/retarget" "$state/base"
 	branch=$(cat "$state/branch")
 	at=$(of "$branch")
 	[ "$at" = "$match" ] || {

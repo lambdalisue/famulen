@@ -4,9 +4,10 @@ use std::path::Path;
 
 use anyhow::Context as _;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use tokio::process::Command;
 
-use super::repo::{output, ran};
+use super::repo::output;
 use super::{Ci, MergeMethod, PullRequest};
 
 pub(crate) struct Forge<'a> {
@@ -39,11 +40,69 @@ struct Commit {
 }
 
 #[derive(Deserialize)]
+struct CheckRun {
+    name: String,
+    status: String,
+    conclusion: Option<String>,
+    link: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Status {
+    context: String,
+    state: String,
+    link: Option<String>,
+}
+
 struct Check {
     name: String,
-    bucket: String,
-    #[serde(default)]
+    stands: Stands,
     link: String,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Stands {
+    Passed,
+    Skipped,
+    Failed,
+    Pending,
+}
+
+impl From<CheckRun> for Check {
+    fn from(run: CheckRun) -> Self {
+        let stands = match (run.status.as_str(), run.conclusion.as_deref()) {
+            ("completed", Some("success")) => Stands::Passed,
+            ("completed", Some("skipped" | "neutral")) => Stands::Skipped,
+            (
+                "completed",
+                Some(
+                    "failure" | "cancelled" | "timed_out" | "action_required" | "startup_failure"
+                    | "stale",
+                ),
+            ) => Stands::Failed,
+            _ => Stands::Pending,
+        };
+        Self {
+            name: run.name,
+            stands,
+            link: run.link.unwrap_or_default(),
+        }
+    }
+}
+
+impl From<Status> for Check {
+    fn from(status: Status) -> Self {
+        let stands = match status.state.as_str() {
+            "success" => Stands::Passed,
+            "failure" | "error" => Stands::Failed,
+            _ => Stands::Pending,
+        };
+        Self {
+            name: status.context,
+            stands,
+            link: status.link.unwrap_or_default(),
+        }
+    }
 }
 
 impl<'a> Forge<'a> {
@@ -105,35 +164,39 @@ impl<'a> Forge<'a> {
         if self.view(pull.number, target).await?.head_ref_oid != pull.head {
             return Ok(Ci::Pending);
         }
-        let number = pull.number.to_string();
-        let mut command = self.command(&["pr", "checks", &number])?;
-        command.args(["--json", "name,bucket,link"]);
-        // It ends with an error while checks fail or run, having told them.
-        let told = ran(command).await?;
-        let checks: Vec<Check> = match serde_json::from_slice(&told.stdout) {
-            Ok(checks) => checks,
-            Err(error) => {
-                let said = String::from_utf8_lossy(&told.stderr);
-                if said.contains("no checks reported") {
-                    return Ok(Ci::Pending);
-                }
-                return Err(error).with_context(|| format!("CI could not be asked: {said}"));
-            }
-        };
-        let failed = |c: &&Check| matches!(c.bucket.as_str(), "fail" | "cancel");
-        if let Some(check) = checks.iter().find(failed) {
+        // A pull request shows the checks of whatever its branch holds when
+        // it is asked, so they are asked of the commit itself.
+        let mut checks: Vec<Check> = self
+            .of_commit::<CheckRun>(
+                &pull.head,
+                "check-runs",
+                ".check_runs[] | {name, status, conclusion, link: .details_url}",
+            )
+            .await?
+            .into_iter()
+            .map(Check::from)
+            .collect();
+        let statuses = self
+            .of_commit::<Status>(
+                &pull.head,
+                "status",
+                ".statuses[] | {context, state, link: .target_url}",
+            )
+            .await?;
+        checks.extend(statuses.into_iter().map(Check::from));
+        if let Some(check) = checks.iter().find(|c| c.stands == Stands::Failed) {
             return Ok(Ci::Failed {
                 name: check.name.clone(),
                 log: self.log(check).await,
             });
         }
-        let passed = |c: &Check| matches!(c.bucket.as_str(), "pass" | "skipping");
+        let passed = |c: &Check| matches!(c.stands, Stands::Passed | Stands::Skipped);
         let named = |name: &String| {
             let mut of_name = checks.iter().filter(|c| &c.name == name).peekable();
-            of_name.peek().is_some() && of_name.all(|c| c.bucket == "pass")
+            of_name.peek().is_some() && of_name.all(|c| c.stands == Stands::Passed)
         };
         Ok(
-            if checks.iter().any(|c| c.bucket == "pass")
+            if checks.iter().any(|c| c.stands == Stands::Passed)
                 && checks.iter().all(passed)
                 && required.iter().all(named)
             {
@@ -142,6 +205,30 @@ impl<'a> Forge<'a> {
                 Ci::Pending
             },
         )
+    }
+
+    /// What the forge's API lists of `commit`, one value to each line `jq`
+    /// leaves.
+    async fn of_commit<T: DeserializeOwned>(
+        &self,
+        commit: &str,
+        what: &str,
+        jq: &str,
+    ) -> anyhow::Result<Vec<T>> {
+        let (host, path) = self
+            .repository
+            .split_once('/')
+            .context("the repository of the forge has no name")?;
+        let asked = format!("repos/{path}/commits/{commit}/{what}?per_page=100");
+        let mut command = self.program(&["api", "--paginate", &asked, "--jq", jq])?;
+        if !host.is_empty() {
+            command.args(["--hostname", host]);
+        }
+        let told = output(command).await.context("CI could not be asked")?;
+        serde_json::Deserializer::from_str(&told)
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .context("CI could not be read")
     }
 
     /// Whether the commit pushed is merged.
@@ -236,16 +323,18 @@ impl<'a> Forge<'a> {
     }
 
     fn command(&self, args: &[&str]) -> anyhow::Result<Command> {
+        let mut command = self.program(args)?;
+        command.args(["--repo", &self.repository]);
+        Ok(command)
+    }
+
+    fn program(&self, args: &[&str]) -> anyhow::Result<Command> {
         let (program, leading) = self
             .command
             .split_first()
             .context("no command for pull requests is set")?;
         let mut command = Command::new(program);
-        command
-            .args(leading)
-            .args(args)
-            .args(["--repo", &self.repository])
-            .current_dir(self.checkout);
+        command.args(leading).args(args).current_dir(self.checkout);
         Ok(command)
     }
 }

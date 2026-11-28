@@ -27,6 +27,15 @@ pub(super) async fn pin_finishing(app: &App, run: &Run, place: &Place) -> anyhow
     Ok(())
 }
 
+/// Whether an agent was started for `run` and is still known of, working or
+/// over.
+pub(in crate::workers) async fn handed_back(app: &App, run: i64) -> anyhow::Result<bool> {
+    Ok(matches!(
+        executor(app, run).standing().await?,
+        Standing::Working | Standing::Foreign | Standing::Over
+    ))
+}
+
 /// End the agent of a run whose turn is over, and take back what it was let
 /// call: nothing of the finishing is done while it could still act.
 pub(in crate::workers) async fn end_turn(app: &App, run: i64) -> anyhow::Result<()> {
@@ -68,10 +77,7 @@ impl Job {
         let mut finishing =
             Finishing::load(&app.store, run.id)?.context("it has nothing to finish")?;
         // Started by a Famulen that went away before it knew.
-        if !matches!(
-            job.executor.standing().await?,
-            Standing::Working | Standing::Foreign | Standing::Over
-        ) {
+        if !handed_back(app, run.id).await? {
             anyhow::ensure!(job.place.is_some(), "it does not run directly");
             anyhow::ensure!(app.workers.direct.is_some(), "no work runs directly now");
             super::super::fit(app, &run.order)?;
