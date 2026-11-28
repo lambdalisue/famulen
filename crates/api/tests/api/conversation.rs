@@ -438,3 +438,29 @@ async fn what_the_system_put_to_the_secretary_is_never_shown_as_its_words() {
     let listed = call(&api, "ConsoleService/ListConversations", body).await;
     assert_eq!(listed["conversations"][0]["title"], Value::Null);
 }
+
+#[tokio::test]
+async fn a_record_named_shortly_in_what_was_said_is_told_by_its_path() {
+    let dir = temp();
+    let api = open(&dir);
+    let task = call(
+        &api,
+        "RecordService/SaveRecord",
+        json!({ "kind": "tasks", "title": "見積もり", "fields": [] }),
+    )
+    .await;
+    let id = task["id"].as_str().unwrap();
+    let code = format!("task-{}", &id[id.len() - 6..]);
+
+    let posted = call(
+        &api,
+        "ConsoleService/PostMessage",
+        json!({ "text": format!("これ: [[{code}]]") }),
+    )
+    .await;
+
+    let told = format!("これ: [[records/tasks/{id}|見積もり]]");
+    assert_eq!(posted["text"], told.as_str());
+    let listed = call(&api, "ConsoleService/ListMessages", json!({})).await;
+    assert_eq!(texts(&listed), [told.as_str()]);
+}

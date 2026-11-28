@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use ox_content_allocator::Allocator;
-use ox_content_ast::{CodeBlock, InlineCode, Span, Visit};
+use ox_content_ast::{CodeBlock, Definition, Image, InlineCode, Link, Span, Table, Visit};
 use ox_content_parser::{Parser, ParserOptions};
 
 use crate::records::record_of;
@@ -115,6 +115,57 @@ pub fn links(text: &str) -> Vec<String> {
         }
     }
     targets
+}
+
+/// Where the tables of a text are.
+pub(crate) fn tables(text: &str) -> Vec<Range<usize>> {
+    let allocator = Allocator::new();
+    let mut tables = Tables(Vec::new());
+    if let Ok(document) = Parser::with_options(&allocator, text, ParserOptions::gfm()).parse() {
+        tables.visit_document(&document);
+    }
+    tables.0
+}
+
+struct Tables(Vec<Range<usize>>);
+
+impl<'a> Visit<'a> for Tables {
+    fn visit_table(&mut self, table: &Table<'a>) {
+        self.0
+            .push(table.span.start as usize..table.span.end as usize);
+    }
+}
+
+/// Where the Markdown links and images of a text are, with their addresses.
+pub(crate) fn markdown_links(text: &str) -> Vec<Range<usize>> {
+    let allocator = Allocator::new();
+    let mut links = MarkdownLinks(Vec::new());
+    if let Ok(document) = Parser::with_options(&allocator, text, ParserOptions::gfm()).parse() {
+        links.visit_document(&document);
+    }
+    links.0
+}
+
+struct MarkdownLinks(Vec<Range<usize>>);
+
+impl MarkdownLinks {
+    fn add(&mut self, span: Span) {
+        self.0.push(span.start as usize..span.end as usize);
+    }
+}
+
+impl<'a> Visit<'a> for MarkdownLinks {
+    fn visit_link(&mut self, link: &Link<'a>) {
+        self.add(link.span);
+    }
+
+    fn visit_image(&mut self, image: &Image<'a>) {
+        self.add(image.span);
+    }
+
+    fn visit_definition(&mut self, definition: &Definition<'a>) {
+        self.add(definition.span);
+    }
 }
 
 /// The text with code blocks and code spans blanked out, since what they hold

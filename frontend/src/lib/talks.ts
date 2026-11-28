@@ -1,5 +1,5 @@
 import { createAsync, query, revalidate } from "@solidjs/router";
-import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import { type Conversation, type ConversationNotices, ConversationSchema, type ConsoleMessage, ConsoleMessageSchema } from "~/gen/famulen/v1/console_pb";
 import { api } from "./api";
 import { merged } from "./conversation";
@@ -116,14 +116,19 @@ export function createTalk(workgroup: () => string, id: () => bigint | undefined
     const which = id();
     return which === undefined ? undefined : { id: which, opening: ++openings };
   });
-  const read = createAsync<Said | undefined>(async (before) => {
+  // `had` is what had come when it was asked for, which what is read supersedes.
+  const read = createAsync<(Said & { had?: ConsoleMessage[] }) | undefined>(async (before) => {
+    const had = untrack(came);
     const of = workgroup();
     const now = opened();
     if (!now) return undefined;
-    return saidQuery(of, now.id.toString(), now.opening).catch((error: unknown) => {
-      const had = before?.id === now.id && before.workgroup === of ? before : undefined;
-      return { workgroup: of, ...now, readTo: had?.readTo ?? 0n, more: had?.more ?? false, messages: had?.messages ?? [], error };
-    });
+    return saidQuery(of, now.id.toString(), now.opening).then(
+      (said) => ({ ...said, had }),
+      (error: unknown) => {
+        const was = before?.id === now.id && before.workgroup === of ? before : undefined;
+        return { workgroup: of, ...now, readTo: was?.readTo ?? 0n, more: was?.more ?? false, messages: was?.messages ?? [], error };
+      },
+    );
   });
   createEffect(on([workgroup, id], () => setCame([]), { defer: true }));
   const add = (m: ConsoleMessage) => setCame((all) => [...all.filter((x) => x.id !== m.id), m]);
@@ -143,6 +148,13 @@ export function createTalk(workgroup: () => string, id: () => bigint | undefined
   const now = createMemo(() => {
     const r = read.latest;
     return r && r.opening === opened()?.opening && r.workgroup === workgroup() ? r : undefined;
+  });
+  createEffect(() => {
+    const r = now();
+    if (!r?.had) return;
+    const ids = new Set(r.messages.map((m) => m.id));
+    const had = new Set(r.had);
+    setCame((all) => all.filter((m) => !(had.has(m) && ids.has(m.id))));
   });
   const messages = createSame(ConsoleMessageSchema, () => merged(now()?.messages ?? [], came()), (m) => m.id);
   /** Whether more remain before what an opening has read back to. */

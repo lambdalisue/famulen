@@ -9,7 +9,7 @@ use std::ops::Range;
 use super::titled_link;
 use super::{Ambiguous, CODE_LENGTH, FieldType, Kind, Record, Records, SectionType, record_of};
 use crate::body::{Item, LOG, NOTES, Value, same};
-use crate::link::{Found, found, rewrite, with_extension};
+use crate::link::{Found, found, markdown_links, rewrite, tables, with_extension};
 use crate::{Entry, link_target, page};
 
 /// A record, as a text can name it.
@@ -178,6 +178,39 @@ impl Names {
         before: impl AsRef<str>,
     ) -> anyhow::Result<String> {
         self.text(text.as_ref(), before.as_ref(), Unsure::Refuse, |_| true)
+    }
+
+    /// A text as it is shown: each link that names one record leads to it by
+    /// its path, and one that could be several stays as written.
+    pub fn readable_text(&self, text: impl AsRef<str>) -> anyhow::Result<String> {
+        let text = text.as_ref();
+        let tables = tables(text);
+        let addressed = markdown_links(text);
+        rewrite(text, |link: &Found| {
+            if addressed.iter().any(|span| span.contains(&link.at)) {
+                return Ok(None);
+            }
+            if !tables.iter().any(|table| table.contains(&link.at)) {
+                return self.read(link.whole, link.title);
+            }
+            // A table has the bar of a link as `\|`, or it would end the cell.
+            let new = self.read(&link.whole.replace("\\|", "|"), link.title)?;
+            Ok(new.map(|new| new.replace('|', "\\|")))
+        })
+    }
+
+    fn read(&self, whole: &str, title: Option<&str>) -> anyhow::Result<Option<String>> {
+        let under = format!("records/{}", link_target(whole));
+        if let Some((kind, id)) = record_of(&under)
+            && self.records.path(kind, id).is_file()
+            && let Some(record) = self.records.get(kind, id).ok().flatten()
+        {
+            return Ok(Some(match title.filter(|t| !t.is_empty()) {
+                Some(title) => titled_link(kind, id, title),
+                None => record.link(),
+            }));
+        }
+        self.kept(whole, title, true, None, Unsure::Leave)
     }
 
     /// The text of a memory file with its links in their kept form. The links
@@ -672,6 +705,55 @@ mod tests {
         let mut twice = old;
         twice.body.set_notes("[[同じ]] [[同じ]]").unwrap();
         assert!(r.write(&me(), &twice, "足した").is_err());
+    }
+
+    #[test]
+    fn a_text_to_be_read_has_each_link_that_names_one_record_as_its_path_and_the_rest_as_written() {
+        let (_tmp, nb) = notebook("names-readable");
+        record(&nb, "tasks", A, "# 見積もり\n");
+        record(&nb, "parties", B, "# 田中\n");
+        record(&nb, "tasks", C, "# 田中\n");
+        let names = Names::new(Records::new(nb));
+        let task = format!("[[records/tasks/{A}|見積もり]]");
+
+        let read = names
+            .readable_text(format!(
+                "[[task-7w1hbn]] [[見積もり]] [[{A}|例の件]] [[tasks/{A}]] `[[task-7w1hbn]]` [[田中]] [[task-zzzzzz]]"
+            ))
+            .unwrap();
+
+        assert_eq!(
+            read,
+            format!(
+                "{task} {task} [[records/tasks/{A}|例の件]] {task} `[[task-7w1hbn]]` [[田中]] [[task-zzzzzz]]"
+            )
+        );
+        assert_eq!(
+            names
+                .readable_text("| 件 | 別 |\n| - | - |\n| [[task-7w1hbn]] | [[task-7w1hbn\\|例]] |")
+                .unwrap(),
+            format!(
+                "| 件 | 別 |\n| - | - |\n| [[records/tasks/{A}\\|見積もり]] | [[records/tasks/{A}\\|例]] |"
+            )
+        );
+    }
+
+    #[test]
+    fn a_text_to_be_read_keeps_the_addresses_of_its_markdown_links() {
+        let (_tmp, nb) = notebook("names-readable-address");
+        record(&nb, "tasks", A, "# 見積もり\n");
+        let names = Names::new(Records::new(nb));
+
+        for written in [
+            "[説明](https://example.com/[[見積もり]])",
+            "![図](https://example.com/[[見積もり]])",
+            "<https://example.com/[[見積もり]]>",
+            "https://example.com/[[見積もり]]",
+            "[説明][a]\n\n[a]: https://example.com/[[見積もり]]",
+            "| 件 |\n| - |\n| [説明](https://example.com/[[見積もり]]) |",
+        ] {
+            assert_eq!(names.readable_text(written).unwrap(), written);
+        }
     }
 
     #[test]

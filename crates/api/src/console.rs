@@ -8,6 +8,7 @@ use famulen_core::console_log::{self, Event, Who};
 use famulen_core::conversations::{self, message_key};
 use famulen_core::input::{Input, ReplyTo, Sender, Source};
 use famulen_core::models::Pcm;
+use famulen_core::records::Names;
 use famulen_core::store::StoredInput;
 use famulen_core::wording;
 use famulen_core::working;
@@ -62,6 +63,7 @@ const QUOTED: usize = 200;
 fn message(
     log: &console_log::ConsoleLog,
     conversations: &conversations::Conversations,
+    names: &Names,
     m: &console_log::Message,
     workgroup: &str,
 ) -> anyhow::Result<ConsoleMessage> {
@@ -88,7 +90,10 @@ fn message(
             .notice_of(log, m)?
             .map(|source| source_of(&source).0.into())
             .unwrap_or_default(),
-        text: m.text.clone(),
+        text: names.readable_text(&m.text).unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not resolve the links of a message");
+            m.text.clone()
+        }),
         workgroup: meta("workgroup"),
         origin: meta("origin"),
         about: meta("about"),
@@ -230,11 +235,26 @@ impl Api {
         found: &[console_log::Message],
         workgroup: &str,
     ) -> anyhow::Result<Vec<ConsoleMessage>> {
-        found.iter().map(|m| self.message(m, workgroup)).collect()
+        let names = self.app.records.names();
+        found
+            .iter()
+            .map(|m| self.message(&names, m, workgroup))
+            .collect()
     }
 
-    fn message(&self, m: &console_log::Message, workgroup: &str) -> anyhow::Result<ConsoleMessage> {
-        message(&self.app.console, &self.app.conversations, m, workgroup)
+    fn message(
+        &self,
+        names: &Names,
+        m: &console_log::Message,
+        workgroup: &str,
+    ) -> anyhow::Result<ConsoleMessage> {
+        message(
+            &self.app.console,
+            &self.app.conversations,
+            names,
+            m,
+            workgroup,
+        )
     }
 
     /// The thread the message `id` is in, as far as `workgroup` shows it.
@@ -313,6 +333,7 @@ impl Api {
 
     pub(crate) fn conversation(
         &self,
+        names: &Names,
         c: conversations::Conversation,
         workgroup: &str,
         used: conversations::Spent,
@@ -347,7 +368,7 @@ impl Api {
             spent: spent(used).into(),
             waiting: all.waiting(c.id)?,
             last: match said.last() {
-                Some(m) => Some(self.message(m, workgroup)?),
+                Some(m) => Some(self.message(names, m, workgroup)?),
                 None => None,
             }
             .into(),
@@ -655,7 +676,8 @@ impl ConsoleService for Api {
         }
         self.app.inputs.notify_one();
         self.app.working.tell();
-        Response::ok(self.message(&m, &workgroup.id).or_fail()?)
+        let names = self.app.records.names();
+        Response::ok(self.message(&names, &m, &workgroup.id).or_fail()?)
     }
 
     async fn list_conversations(
@@ -685,11 +707,12 @@ impl ConsoleService for Api {
         {
             found.push(also);
         }
+        let names = self.app.records.names();
         let conversations = found
             .into_iter()
             .map(|c| {
                 let spent = all.spent_by(c.id)?;
-                self.conversation(c, &r.workgroup, spent)
+                self.conversation(&names, c, &r.workgroup, spent)
             })
             .collect::<anyhow::Result<_>>()
             .or_fail()?;
@@ -700,7 +723,7 @@ impl ConsoleService for Api {
             pb::ConversationNotices {
                 unread: unread as i32,
                 last: last
-                    .map(|m| self.message(&m, &r.workgroup))
+                    .map(|m| self.message(&names, &m, &r.workgroup))
                     .transpose()
                     .or_fail()?
                     .into(),
@@ -820,7 +843,8 @@ impl ConsoleService for Api {
             tracing::warn!(%error, "could not keep which conversation it was said in");
         }
         self.app.working.answered();
-        Response::ok(self.message(&m, &workgroup).or_fail()?)
+        let names = self.app.records.names();
+        Response::ok(self.message(&names, &m, &workgroup).or_fail()?)
     }
 
     async fn get_inbox(
@@ -911,13 +935,15 @@ impl ConsoleService for Api {
         let receiver = self.app.console.subscribe();
         let (working, log) = (self.app.working.clone(), self.app.console.clone());
         let conversations = self.app.conversations.clone();
+        let records = self.app.records.clone();
         let stream = as_stream(receiver).filter_map(move |event| {
             let (workgroup, working, log) = (workgroup.clone(), working.clone(), log.clone());
             let conversations = conversations.clone();
+            let records = records.clone();
             async move {
                 let event = match event {
                     Event::Message(m) if m.shown_in(&workgroup) => {
-                        match message(&log, &conversations, &m, &workgroup) {
+                        match message(&log, &conversations, &records.names(), &m, &workgroup) {
                             Ok(m) => E::Message(Box::new(m)),
                             Err(error) => {
                                 tracing::warn!(%error, "could not tell of a message");

@@ -784,6 +784,7 @@ async function openLong(
   await page.getByRole("button", { name: /^話の一覧へ/ }).click();
   await talkList(page).getByRole("listitem").filter({ hasText: title }).getByRole("button").first().click();
   await expect(talkSaid(page).getByTestId("message")).toHaveCount(answers + 2);
+  return begun.id;
 }
 
 /** What a swipe left, once it has come to rest. */
@@ -1099,6 +1100,40 @@ test("a link in a conversation to a record of another page, and the button that 
   await page.goForward();
   await expectView(page, /^タスク/);
   await folded(page);
+});
+
+test("a record named shortly in a conversation, by code or by title, opens at a tap", async ({ page, request }) => {
+  const task = await record(request, "tasks", "e2e 短い形の仕事");
+  const memo = await record(request, "memos", "e2e 短い形のメモ");
+  await openLong(page, request, "e2e 短い形のリンク", { answers: 1, last: `[[${task.code}]] と [[e2e 短い形のメモ]] と [[task-000000]]\n\n| 件 | 状態 |\n| --- | --- |\n| [[${task.code}]] | 着手 |` });
+  const said = talkSaid(page).getByTestId("message").last();
+  await expect(said.locator(".md-link-missing")).toHaveText("task-000000");
+  await expect(said.locator(".md-link-missing")).toHaveCSS("text-decoration-line", "line-through");
+  await expect(said.locator("td")).toHaveText(["e2e 短い形の仕事", "着手"]);
+
+  await said.locator(".md-link", { hasText: "e2e 短い形の仕事" }).first().tap();
+  await folded(page);
+  await expect(detail(page)).toContainText("e2e 短い形の仕事");
+  expect(new URL(page.url()).searchParams.get("id")).toBe(task.id);
+
+  await page.goBack();
+  await said.locator(".md-link", { hasText: "e2e 短い形のメモ" }).tap();
+  await folded(page);
+  await expect(detail(page)).toContainText("e2e 短い形のメモ");
+  expect(new URL(page.url()).searchParams.get("id")).toBe(memo.id);
+});
+
+test("a link that came to an open conversation follows the record made after it", async ({ page, request }) => {
+  const begun = await openLong(page, request, "e2e あとからのリンク", { answers: 1 });
+  await call(request, "ConsoleService", "PostMessage", { text: "[[e2e あとから作る件]]", replyTo: begun });
+  const said = talkSaid(page).getByTestId("message").last();
+  await expect(said.locator(".md-link-missing")).toHaveText("e2e あとから作る件");
+
+  const memo = await record(request, "memos", "e2e あとから作る件");
+  await expect(said.locator(".md-link-missing")).toHaveCount(0);
+  await said.locator(".md-link", { hasText: "e2e あとから作る件" }).tap();
+  await folded(page);
+  expect(new URL(page.url()).searchParams.get("id")).toBe(memo.id);
 });
 
 test("the tab of the page open, pressed with the chat open, folds the chat on that page", async ({ page, request }) => {
