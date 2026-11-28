@@ -558,3 +558,17 @@ async fn work_that_changes_what_ci_runs_is_merged_only_when_the_owner_says() {
     assert!(f.asking());
     assert!(!hands.did().iter().any(|d| d.starts_with("merge ")));
 }
+
+#[test]
+fn a_finishing_that_moves_to_another_stage_tells_that_the_list_changed() {
+    let dir = crate::notebook::testing::TempDir::new("finishing-stage-told");
+    let app = crate::runtime::testing::app(dir.path());
+    let mut finishing = finishing(rule());
+    keep(&app, 1, &finishing).unwrap();
+    assert!(app.workers.sights.take_changed(), "it began");
+    keep(&app, 1, &finishing).unwrap();
+    assert!(!app.workers.sights.take_changed(), "nothing moved");
+    finishing.stage = Stage::Ci;
+    keep(&app, 1, &finishing).unwrap();
+    assert!(app.workers.sights.take_changed());
+}

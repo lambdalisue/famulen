@@ -36,9 +36,9 @@ fn sh(dir: &std::path::Path, command: &str) -> String {
     String::from_utf8_lossy(&ran.stdout).trim().to_owned()
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn finished_work_is_pushed_and_merged_by_famulen_once_the_owner_approves() {
-    let dir = TempDir::new("pool-finishing");
+/// An app with a task delegated to run directly in a repository Famulen
+/// finishes, over a bare repository and a stand-in forge.
+fn finishing_app(dir: &TempDir, script: &str) -> (App, String, std::path::PathBuf) {
     let root = dir.path().canonicalize().unwrap();
     sh(
         &root,
@@ -60,8 +60,8 @@ async fn finished_work_is_pushed_and_merged_by_famulen_once_the_owner_approves()
     std::fs::create_dir(root.join("forge")).unwrap();
 
     let (mut app, _, task) = agent_app(
-        &dir,
-        SAYS_IT_IS_DONE,
+        dir,
+        script,
         &[
             ("Runner", "direct"),
             ("Directory", &checkout.display().to_string()),
@@ -73,7 +73,7 @@ async fn finished_work_is_pushed_and_merged_by_famulen_once_the_owner_approves()
         .clone()
         .with_direct(Some(Direct {
             repository: checkout.clone(),
-            jj: install(&dir, "jj", JJ),
+            jj: install(dir, "jj", JJ),
             fenced: true,
         }))
         .with_finishing(vec![Rule {
@@ -86,6 +86,13 @@ async fn finished_work_is_pushed_and_merged_by_famulen_once_the_owner_approves()
             deploy: None,
             forge: ["sh".to_owned()].into_iter().chain(forge).collect(),
         }]);
+    (app, task, root)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn finished_work_is_pushed_and_merged_by_famulen_once_the_owner_approves() {
+    let dir = TempDir::new("pool-finishing");
+    let (app, task, root) = finishing_app(&dir, SAYS_IT_IS_DONE);
     let pool = Pool::new(app.clone(), Arc::new(Real::new(app.clone())));
     let finishing = || {
         let run = app.workers.runs.recent(1).unwrap().pop()?;
@@ -139,6 +146,52 @@ async fn finished_work_is_pushed_and_merged_by_famulen_once_the_owner_approves()
     assert_eq!(sh(&root.join("bare.git"), "git show main:b"), "two");
     let status = app.records.need(TASKS, &task).unwrap().body.value("Status");
     assert_eq!(status.as_deref(), Some("done"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_handed_back_is_not_given_again_to_an_agent_that_has_it() {
+    let dir = TempDir::new("pool-handed-back");
+    let starts = dir.path().join("starts");
+    // Ends its first turn, and goes on with the next one for good.
+    let script = format!(
+        r#"#!/bin/sh
+echo start >>'{starts}'
+read -r init; read -r ask
+echo '{{"type":"system","subtype":"init","session_id":"c1"}}'
+[ "$(wc -l <'{starts}')" -gt 1 ] ||
+    echo '{{"type":"result","subtype":"success","is_error":false,"result":"added b"}}'
+read -r never
+"#,
+        starts = starts.display()
+    );
+    let (app, ..) = finishing_app(&dir, &script);
+    std::fs::write(dir.path().join("forge/checks"), "fail").unwrap();
+    let pool = Pool::new(app.clone(), Arc::new(Real::new(app.clone())));
+    let finishing = || {
+        let run = app.workers.runs.recent(1).unwrap().pop()?;
+        Finishing::load(&app.store, run.id).unwrap()
+    };
+    let started = || read(&dir, "starts").lines().count();
+
+    until(&pool, "handed back", || {
+        started() == 2 && finishing().is_some_and(|f| f.with_agent())
+    })
+    .await;
+    let run = app.workers.runs.recent(1).unwrap().remove(0);
+
+    // Famulen goes away after the agent was started and before it kept that
+    // the agent has what it was to be told.
+    let mut kept = finishing().unwrap();
+    kept.tell = Some("CI failed".to_owned());
+    kept.save(&app.store, run.id).unwrap();
+    drop(pool);
+    let pool = Pool::new(app.clone(), Arc::new(Real::new(app.clone())));
+    until(&pool, "found again", || {
+        finishing().is_some_and(|f| f.with_agent())
+    })
+    .await;
+    assert_eq!(started(), 2, "the agent was told once");
+    crate::workers::agent::end_turn(&app, run.id).await.unwrap();
 }
 
 /// A real Claude Code with the owner's login does work that Famulen then

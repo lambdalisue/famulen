@@ -34,6 +34,18 @@ pub(crate) struct OwnHands {
     pub request: String,
 }
 
+/// Keep `finishing`. Its stage shows beside the run in lists, which are asked
+/// for again only when they are told of a change.
+pub(super) fn keep(app: &App, run: i64, finishing: &Finishing) -> anyhow::Result<()> {
+    let moved = Finishing::load(&app.store, run)?.is_none_or(|kept| kept.stage != finishing.stage);
+    finishing.save(&app.store, run)?;
+    if moved {
+        app.workers.sights.changed();
+        app.workers.poke();
+    }
+    Ok(())
+}
+
 impl OwnHands {
     fn repo(&self) -> Repo {
         Repo {
@@ -64,7 +76,7 @@ fn body(content: &Content, remaining: Option<&str>) -> String {
 
 impl Hands for OwnHands {
     fn keep(&self, finishing: &Finishing) -> anyhow::Result<()> {
-        finishing.save(&self.app.store, self.run)
+        keep(&self.app, self.run, finishing)
     }
 
     async fn snapshot(&self, pinned: &Pinned) -> anyhow::Result<Snapshot> {

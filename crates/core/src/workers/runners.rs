@@ -157,6 +157,14 @@ impl Real {
         }
         let seen = self.finishings().get(&run.id).map(Driving::seen);
         let Some(seen) = seen else {
+            // The agent was ended before there was anything to tell it, so
+            // one that is there was started with it: ending it to start
+            // another would tell it twice.
+            if let Some(message) = &finishing.tell
+                && agent::handed_back(&self.app, run.id).await?
+            {
+                return Ok(self.hand_back(run, message).await);
+            }
             // A request to merge is the run's own, and taking back what the
             // agent was let call would withdraw it. The agent was ended
             // before it was made.
@@ -176,19 +184,26 @@ impl Real {
             Seen::Over(next) => {
                 self.finishings().remove(&run.id);
                 if let FinishingNext::Turn(message) = next {
-                    match Job::turn(&self.app, run, &message).await {
-                        Ok(job) => self.attend(run.id, job),
-                        Err(error) => {
-                            return Ok(Looked::Failed(format!(
-                                "It could not be handed back to the agent: {error:#}\n\n{message}"
-                            )));
-                        }
-                    }
+                    return Ok(self.hand_back(run, &message).await);
                 }
                 // How it ended is read from what is kept, at the next look.
                 self.app.workers.poke();
                 Ok(Looked::Working)
             }
+        }
+    }
+
+    /// Give the agent of `run` its next turn.
+    async fn hand_back(&self, run: &Run, message: &str) -> Looked {
+        match Job::turn(&self.app, run, message).await {
+            Ok(job) => {
+                self.attend(run.id, job);
+                self.app.workers.poke();
+                Looked::Working
+            }
+            Err(error) => Looked::Failed(format!(
+                "It could not be handed back to the agent: {error:#}\n\n{message}"
+            )),
         }
     }
 

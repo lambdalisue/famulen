@@ -408,4 +408,72 @@ async fn ci_passes_only_with_every_check_the_owner_named() {
     };
     assert_eq!(ci(&["ci"]).await, Ci::Passed);
     assert_eq!(ci(&["ci", "e2e"]).await, Ci::Pending);
+
+    std::fs::write(
+        world.dir.path().join("forge/statuses"),
+        "{\"context\":\"e2e\",\"state\":\"success\",\"link\":\"\"}\n",
+    )
+    .unwrap();
+    assert_eq!(ci(&["ci", "e2e"]).await, Ci::Passed);
+    std::fs::write(
+        world.dir.path().join("forge/statuses"),
+        "{\"context\":\"e2e\",\"state\":\"failure\",\"link\":\"\"}\n",
+    )
+    .unwrap();
+    assert!(matches!(ci(&[]).await, Ci::Failed { name, .. } if name == "e2e"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ci_is_asked_of_the_commit_pushed_whatever_the_pull_request_shows() {
+    let world = World::new("finishing-ci-commit");
+    world.work("echo two >b && git add b && git commit -qm 'Add b'");
+    let content = world.content().await;
+    let head = world.push(&content, None).await.unwrap();
+    let url = world.bare.display().to_string();
+    let forge = Forge::new(&world.forge, &world.repo.checkout, &url);
+    let pull = forge
+        .open("famulen/x", "main", &head, "one", "")
+        .await
+        .unwrap();
+    // The pull request tells every check passed, as it may after the branch
+    // held another commit; the commit's own have not run through.
+    std::fs::write(
+        world.dir.path().join(format!("forge/checks.{head}")),
+        "pending",
+    )
+    .unwrap();
+    assert_eq!(forge.ci(&pull, "main", &[]).await.unwrap(), Ci::Pending);
+    // A check GitHub gave up on will not run again by itself.
+    std::fs::write(
+        world.dir.path().join(format!("forge/checks.{head}")),
+        "stale",
+    )
+    .unwrap();
+    let stale = forge.ci(&pull, "main", &[]).await.unwrap();
+    assert!(!matches!(stale, Ci::Pending | Ci::Passed), "{stale:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_pull_request_aimed_elsewhere_as_it_is_merged_is_not_taken_as_merged() {
+    let world = World::new("finishing-retarget");
+    world.work("echo two >b && git add b && git commit -qm 'Add b'");
+    let content = world.content().await;
+    let head = world.push(&content, None).await.unwrap();
+    let url = world.bare.display().to_string();
+    let forge = Forge::new(&world.forge, &world.repo.checkout, &url);
+    let pull = forge
+        .open("famulen/x", "main", &head, "one", "")
+        .await
+        .unwrap();
+    world.bare("git update-ref refs/heads/elsewhere main");
+    std::fs::write(world.dir.path().join("forge/retarget"), "elsewhere").unwrap();
+    // The forge holds a merge to the commit alone, so this goes through.
+    forge
+        .merge(&pull, "main", MergeMethod::Merge)
+        .await
+        .unwrap();
+    assert!(forge.merged(&pull, "main").await.is_err());
+    assert!(forge.merge_commit(&pull, "main").await.is_err());
 }
