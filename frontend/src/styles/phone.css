@@ -128,7 +128,9 @@
   .msg.aide { width: 100%; }
   .msg.aide .meta { align-self: stretch; }
   .msg.aide .meta .reply { margin-left: auto; }
-  body.chat-open .chat #approvals { display: flex; flex: 0 1000 auto; min-height: 0; }
+  body.chat-open .chat #approvals { display: flex; flex: 0 1000 auto; min-height: 0; max-height: 35%; scroll-padding-bottom: 64px; }
+  /* The box keeps its padding below what sticks, so what sticks goes down over it. */
+  body.chat-open .chat #approvals .asked-in > .row { position: sticky; bottom: -10px; z-index: 1; margin: 0 -14px -14px; padding: 10px 14px; background: var(--aide); border-top: 1px solid var(--aide-line); border-radius: 0 0 var(--r-lg) var(--r-lg); }
   /* What is said gives way first, then the box scrolls inside, so that it ends over the keyboard. */
   body.chat-open .chat .composer { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
   body.chat-open .composer > * { flex: none; }

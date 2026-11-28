@@ -372,6 +372,41 @@ async function reject(page: Page) {
   await expect(card).toHaveCount(0);
 }
 
+test("the conversation is read past a long call that waits, whose answers stay within reach", async ({ page, request }) => {
+  const { list } = await readBack(page, request, "確認の上を読む");
+  await call(request, "ConsoleService", "Send", { text: "e2e-long-bash", workgroup: "all" });
+  const card = page.getByTestId("approval");
+  await card.getByRole("button", { name: "すべて読む" }).click();
+  await settled(page);
+  await page.screenshot({ path: test.info().outputPath("phone-long-approval.png") });
+  const waiting = page.locator("#approvals");
+  const edges = async (of: typeof list) => {
+    const box = await of.boundingBox();
+    return { top: box?.y ?? Number.NaN, bottom: (box?.y ?? Number.NaN) + (box?.height ?? Number.NaN), height: box?.height ?? Number.NaN };
+  };
+
+  const said = await edges(list);
+  const asked = await edges(waiting);
+  expect(said.height, "the conversation keeps more of the screen than what waits").toBeGreaterThan(asked.height);
+  expect(said.bottom, "nothing lies over the conversation").toBeLessThanOrEqual(asked.top + 1);
+
+  for (const at of [0, 0.5, 1]) {
+    await waiting.evaluate((el, at) => (el.scrollTop = (el.scrollHeight - el.clientHeight) * at), at);
+    for (const name of ["承認", "却下"]) {
+      await expect(card.getByRole("button", { name, exact: true }), `${name} at ${at}`).toBeInViewport({ ratio: 1 });
+    }
+  }
+  const whole = await edges(card.getByText("元のデータ"));
+  expect(whole.bottom, "the end of the call is read above the answers").toBeLessThanOrEqual((await edges(card.getByRole("button", { name: "却下" }))).top);
+
+  const first = page.getByTestId("message").filter({ hasText: "確認の上を読む 0" });
+  await first.evaluate((el) => el.scrollIntoView({ block: "start" }));
+  await expect(first).toBeInViewport();
+  await list.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  await expect.poll(async () => (await edges(list.getByTestId("message").last())).bottom).toBeLessThanOrEqual((await edges(waiting)).top + 1);
+  await reject(page);
+});
+
 test("the conversation stays where it is read, whatever comes, and follows again from its end", async ({ page, request }) => {
   const { list, at } = await readBack(page, request, "読み返す");
   const before = await at();
