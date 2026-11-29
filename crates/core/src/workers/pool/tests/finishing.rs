@@ -71,11 +71,10 @@ fn finishing_app(dir: &TempDir, script: &str) -> (App, String, std::path::PathBu
     app.workers = app
         .workers
         .clone()
-        .with_direct(Some(Direct {
-            repository: checkout.clone(),
+        .with_direct(Direct {
             jj: install(dir, "jj", JJ),
             fenced: true,
-        }))
+        })
         .with_finishing(vec![Rule {
             repository: checkout.clone(),
             checks: Vec::new(),
@@ -227,7 +226,7 @@ async fn live_finishing_of_work_run_directly_merges_what_was_checked_and_reviewe
     app.workers = app
         .workers
         .clone()
-        .with_direct(Some(fenced(checkout.clone())))
+        .with_direct(fenced())
         .with_finishing(vec![Rule {
             repository: checkout.clone(),
             checks: vec![

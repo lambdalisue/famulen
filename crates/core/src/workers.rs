@@ -114,13 +114,10 @@ pub struct Workers {
     /// The processes agents run under, each named by its run.
     pub(crate) executors: Executors,
     pub(crate) kept: Kept,
-    /// Where work may run directly, when the owner set it.
-    pub(crate) direct: Option<Direct>,
+    /// How work runs directly.
+    pub(crate) direct: Direct,
     /// How work run directly may be finished, for each repository named.
     pub(crate) finishing: Vec<Rule>,
-    /// Whether work that could be run directly and finished is run so when no
-    /// runner is named.
-    pub(crate) direct_by_default: bool,
     poke: Arc<Notify>,
     /// Adroit sessions something was told of, to be looked at at once.
     heard: Arc<Mutex<HashSet<String>>>,
@@ -140,9 +137,8 @@ impl Workers {
             dir,
             executors,
             kept,
-            direct: None,
+            direct: Direct::new(),
             finishing: Vec::new(),
-            direct_by_default: false,
             poke: Arc::default(),
             heard: Arc::default(),
             closed: Arc::default(),
@@ -151,8 +147,8 @@ impl Workers {
         }
     }
 
-    /// Let work run directly where `direct` says.
-    pub fn with_direct(self, direct: Option<Direct>) -> Self {
+    /// Run work directly as `direct` says.
+    pub fn with_direct(self, direct: Direct) -> Self {
         Self { direct, ..self }
     }
 
@@ -160,14 +156,6 @@ impl Workers {
     pub fn with_finishing(self, rules: Vec<Rule>) -> Self {
         Self {
             finishing: rules,
-            ..self
-        }
-    }
-
-    /// Run what could be run directly and finished so, when no runner is named.
-    pub fn with_direct_by_default(self, direct_by_default: bool) -> Self {
-        Self {
-            direct_by_default,
             ..self
         }
     }

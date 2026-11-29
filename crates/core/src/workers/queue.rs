@@ -12,9 +12,9 @@ use crate::models::{CapUnit, Role};
 pub use crate::records::is_delegated;
 use crate::records::{OWNER, Record, Records, SECRETARY, TASKS, is_over};
 
-/// `order` as it runs when who delegated it named no runner: directly for
-/// work on code that Famulen can also finish, if the owner made that the
-/// default, else in Adroit.
+/// `order` as it runs when who delegated it named no runner: directly
+/// wherever it can, else in Adroit if Adroit is connected. With neither, it
+/// stays direct, so that it is refused with why it cannot run so.
 pub fn with_default_runner(app: &App, order: Order) -> Order {
     let direct = Order {
         runner: Runner::Direct,
@@ -22,17 +22,12 @@ pub fn with_default_runner(app: &App, order: Order) -> Order {
         worktree: false,
         ..order.clone()
     };
-    let finished = app.workers.direct_by_default
-        && super::direct::checkout(app.workers.direct.as_ref(), &direct).is_ok_and(
-            |(checkout, _)| {
-                app.workers.finishing.iter().any(|rule| {
-                    rule.repository
-                        .canonicalize()
-                        .is_ok_and(|named| named == checkout)
-                })
-            },
-        );
-    if finished && direct.check().is_ok() && fit(app, &direct).is_ok() {
+    let runs_directly = direct.check().is_ok() && fit(app, &direct).is_ok();
+    let adroit = app
+        .connections
+        .list()
+        .is_ok_and(|all| all.iter().any(super::adroit::is_adroit));
+    if runs_directly || !adroit {
         direct
     } else {
         Order {
@@ -95,7 +90,7 @@ pub fn fit(app: &App, order: &Order) -> anyhow::Result<()> {
     }
     if order.runner == super::Runner::Direct {
         use super::direct;
-        let (checkout, _) = direct::checkout(app.workers.direct.as_ref(), order)?;
+        let (checkout, _) = direct::checkout(&app.workers.direct, order)?;
         app.workers.may_work_in(&direct::worktrees(&checkout))?;
     }
     Ok(())
@@ -261,31 +256,23 @@ pub fn queue(app: &App, now: DateTime<Utc>) -> anyhow::Result<Vec<Queued>> {
 #[cfg(test)]
 mod default_runner_tests {
     use super::*;
+    use crate::connections::{Secret, Transport};
     use crate::notebook::testing::TempDir;
-    use crate::workers::{Direct, Rule};
+    use crate::workers::Direct;
 
     #[test]
-    fn work_is_run_directly_by_default_only_where_famulen_may_finish_it() {
+    fn work_on_code_runs_directly_by_default_and_in_adroit_only_where_it_cannot() {
         let dir = TempDir::new("default-runner");
         let repo = TempDir::new("default-runner-repo");
         let checkout = repo.path().canonicalize().unwrap();
         std::fs::create_dir_all(checkout.join(".jj/repo")).unwrap();
+        let elsewhere = TempDir::new("default-runner-elsewhere");
         let mut app = crate::runtime::testing::app(dir.path());
-        let direct = Direct {
-            repository: checkout.clone(),
-            jj: "jj".into(),
+        let fenced = Direct {
             fenced: true,
+            ..Direct::new()
         };
-        let rule = Rule {
-            repository: checkout.clone(),
-            checks: Vec::new(),
-            reviews: 0,
-            merge: false,
-            required: Vec::new(),
-            method: Default::default(),
-            deploy: None,
-            forge: vec!["gh".to_owned()],
-        };
+        app.workers = app.workers.clone().with_direct(fenced.clone());
         let order = Order {
             title: "Add b".into(),
             request: "add b".into(),
@@ -294,30 +281,7 @@ mod default_runner_tests {
             worktree: true,
             ..Order::default()
         };
-        eprintln!("{:?}", {
-            app.workers = app.workers.clone().with_direct(Some(direct.clone()));
-            Order {
-                runner: Runner::Direct,
-                worktree: false,
-                ..order.clone()
-            }
-            .check()
-        });
-        let mut chosen = |by_default: bool, rules: Vec<Rule>, order: Order| {
-            app.workers = app
-                .workers
-                .clone()
-                .with_direct(Some(direct.clone()))
-                .with_finishing(rules)
-                .with_direct_by_default(by_default);
-            with_default_runner(&app, order).runner
-        };
-
-        let rules = || vec![rule.clone()];
-        assert_eq!(chosen(true, rules(), order.clone()), Runner::Direct);
-        assert_eq!(chosen(false, rules(), order.clone()), Runner::Adroit);
-        assert_eq!(chosen(true, Vec::new(), order.clone()), Runner::Adroit);
-        for other in [
+        let unfit = [
             Order {
                 permissions: "read_only".into(),
                 ..order.clone()
@@ -327,11 +291,49 @@ mod default_runner_tests {
                 ..order.clone()
             },
             Order {
-                directory: "/elsewhere".into(),
+                directory: elsewhere.path().display().to_string(),
                 ..order.clone()
             },
-        ] {
-            assert_eq!(chosen(true, rules(), other), Runner::Adroit);
+            Order {
+                directory: String::new(),
+                ..order.clone()
+            },
+        ];
+        let chosen = |app: &App, order: &Order| with_default_runner(app, order.clone());
+
+        let direct = chosen(&app, &order);
+        assert_eq!(direct.runner, Runner::Direct);
+        assert!(!direct.worktree, "a run directly has a workspace anyway");
+        // Without Adroit, what cannot run directly is still told as direct, so
+        // that it is refused with why.
+        for other in &unfit {
+            assert_eq!(chosen(&app, other).runner, Runner::Direct, "{other:?}");
         }
+
+        app.connections
+            .add(
+                "adroit",
+                "Adroit",
+                "adroit",
+                Transport::Defined {
+                    definition: super::super::adroit::ADROIT.into(),
+                    values: Default::default(),
+                    public: false,
+                },
+                Secret::default(),
+                "",
+            )
+            .unwrap();
+        assert_eq!(chosen(&app, &order).runner, Runner::Direct);
+        for other in &unfit {
+            let adroit = chosen(&app, other);
+            assert_eq!(adroit.runner, Runner::Adroit, "{other:?}");
+            assert_eq!(adroit.worktree, other.worktree);
+        }
+        app.workers = app.workers.clone().with_direct(Direct {
+            fenced: false,
+            ..fenced
+        });
+        assert_eq!(chosen(&app, &order).runner, Runner::Adroit);
     }
 }

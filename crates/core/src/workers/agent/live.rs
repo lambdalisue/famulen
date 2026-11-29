@@ -293,7 +293,7 @@ async fn live_work_run_directly_writes_only_its_workspace_and_reaches_nothing_fa
         name,
         directory: workspace.clone(),
     };
-    let direct = crate::workers::Direct::new(repo.clone());
+    let direct = crate::workers::Direct::new();
     crate::workers::direct::prepare(&direct, &place, "@")
         .await
         .unwrap();

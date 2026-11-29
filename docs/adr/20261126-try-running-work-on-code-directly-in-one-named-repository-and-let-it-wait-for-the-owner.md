@@ -1,6 +1,6 @@
 # コードの委託を、名指した一つのリポジトリでだけ直接動かして試し、主人の答えを待たせる
 
-状態：採用
+状態：20261130-run-work-on-code-directly-by-default-in-any-checkout-of-jj.md に置き換えられた
 
 ## 背景
 

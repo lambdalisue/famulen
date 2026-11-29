@@ -63,11 +63,10 @@ async fn what_the_owner_says_more_reaches_work_run_directly_while_it_is_at_work(
             ("Directory", &checkout.display().to_string()),
         ],
     );
-    app.workers = app.workers.clone().with_direct(Some(Direct {
-        repository: checkout.clone(),
+    app.workers = app.workers.clone().with_direct(Direct {
         jj: install(&dir, "jj", JJ),
         fenced: true,
-    }));
+    });
     let pool = Pool::new(app.clone(), Arc::new(Real::new(app.clone())));
 
     until(&pool, "at work", || {
@@ -121,11 +120,10 @@ async fn work_run_directly_waits_for_the_owner_in_a_workspace_of_its_own_and_end
             ("Directory", &checkout.display().to_string()),
         ],
     );
-    app.workers = app.workers.clone().with_direct(Some(Direct {
-        repository: checkout.clone(),
+    app.workers = app.workers.clone().with_direct(Direct {
         jj: install(&dir, "jj", JJ),
         fenced: true,
-    }));
+    });
     let pool = Pool::new(app.clone(), Arc::new(Real::new(app.clone())));
 
     until(&pool, "asked to use the shell", || {
@@ -231,23 +229,23 @@ async fn work_run_directly_waits_for_the_owner_in_a_workspace_of_its_own_and_end
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn work_run_directly_is_refused_where_the_owner_did_not_let_it_run() {
+async fn work_run_directly_is_refused_outside_a_checkout_of_jj() {
     let dir = TempDir::new("pool-direct-refused");
-    let checkout = dir.path().join("src");
-    std::fs::create_dir_all(checkout.join(".jj/repo")).unwrap();
+    let plain = dir.path().join("src");
+    std::fs::create_dir_all(&plain).unwrap();
     let (app, pool, _) = agent_app(
         &dir,
         &ASKS_THE_OWNER.replace("DIR", &dir.path().display().to_string()),
         &[
             ("Runner", "direct"),
-            ("Directory", &checkout.display().to_string()),
+            ("Directory", &plain.display().to_string()),
         ],
     );
     pool.tick().await.unwrap();
     assert!(
         app.workers.runs.recent(1).unwrap().is_empty() || {
             let run = app.workers.runs.recent(1).unwrap().remove(0);
-            run.state == State::Starting && run.note.contains("no repository is set")
+            run.state == State::Starting && run.note.contains("no checkout of jj")
         }
     );
     assert!(!dir.path().join("args").exists(), "nothing is started");
@@ -309,10 +307,7 @@ async fn live_direct_work_on_code_runs_to_its_end() {
 
     let dir = TempDir::new("live-direct");
     let mut app = crate::runtime::testing::app(dir.path());
-    app.workers = app
-        .workers
-        .clone()
-        .with_direct(Some(fenced(checkout.clone())));
+    app.workers = app.workers.clone().with_direct(fenced());
     let task = app
         .records
         .add(
@@ -441,11 +436,10 @@ exec sleep 300
             ("Directory", &checkout.display().to_string()),
         ],
     );
-    app.workers = app.workers.clone().with_direct(Some(Direct {
-        repository: checkout.clone(),
+    app.workers = app.workers.clone().with_direct(Direct {
         jj: install(&dir, "jj", JJ),
         fenced: true,
-    }));
+    });
     let pool = Pool::new(app.clone(), Arc::new(Real::new(app.clone())));
     until(&pool, "waiting", || {
         app.workers.runs.recent(1).unwrap()[0].state == State::Waiting
@@ -506,11 +500,10 @@ async fn a_question_the_owner_declines_is_refused_to_the_agent_and_it_goes_on() 
             ("Directory", &checkout.display().to_string()),
         ],
     );
-    app.workers = app.workers.clone().with_direct(Some(Direct {
-        repository: checkout.clone(),
+    app.workers = app.workers.clone().with_direct(Direct {
         jj: install(&dir, "jj", JJ),
         fenced: true,
-    }));
+    });
     let pool = Pool::new(app.clone(), Arc::new(Real::new(app.clone())));
     until(&pool, "asked to use the shell", || {
         app.workers.runs.recent(1).unwrap()[0].state == State::Waiting
@@ -567,11 +560,10 @@ async fn a_workspace_of_its_name_famulen_did_not_make_for_it_is_neither_used_nor
     let there = checkout.join(format!(".claude/worktrees/{code}-run1"));
     std::fs::create_dir_all(there.join(".jj")).unwrap();
     std::fs::write(there.join("left.md"), "of other work").unwrap();
-    app.workers = app.workers.clone().with_direct(Some(Direct {
-        repository: checkout.clone(),
+    app.workers = app.workers.clone().with_direct(Direct {
         jj: install(&dir, "jj", JJ),
         fenced: true,
-    }));
+    });
     let pool = Pool::new(app.clone(), Arc::new(Real::new(app.clone())));
     pool.tick().await.unwrap();
     let run = app.workers.runs.recent(1).unwrap().remove(0);
@@ -616,11 +608,10 @@ async fn work_run_directly_uses_the_connections_and_the_notebook_it_was_handed()
             ("Files", "records/memos/README.md"),
         ],
     );
-    app.workers = app.workers.clone().with_direct(Some(Direct {
-        repository: checkout.clone(),
+    app.workers = app.workers.clone().with_direct(Direct {
         jj: install(&dir, "jj", JJ),
         fenced: true,
-    }));
+    });
     let pool = Pool::new(app.clone(), Arc::new(Real::new(app.clone())));
 
     // It is given the notebook along with a connection, so the owner says yes
@@ -710,10 +701,7 @@ async fn live_direct_work_uses_only_what_it_was_handed_and_waits_for_the_owner()
     std::fs::create_dir_all(&services).unwrap();
     std::fs::write(services.join("outbox.toml"), OUTBOX).unwrap();
     let mut app = crate::runtime::testing::app(dir.path());
-    app.workers = app
-        .workers
-        .clone()
-        .with_direct(Some(fenced(checkout.clone())));
+    app.workers = app.workers.clone().with_direct(fenced());
     let sent = dir.path().join("sent");
     let values = [("out".to_owned(), sent.display().to_string())];
     app.gateway
