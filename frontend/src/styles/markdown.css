@@ -4,7 +4,7 @@
 .md .markdown-viewer[hidden] { display: none; }
 .md-plain { margin: 0; white-space: pre-wrap; font: inherit; font-size: var(--t-md); line-height: 1.8; overflow-wrap: anywhere; }
 .md-link { cursor: pointer; border-radius: 2px; }
-.md-link-missing { color: var(--danger); text-decoration: line-through; cursor: default; }
+.md-link-missing, .markdown-viewer .markdown-body span.md-link.md-link-missing { color: var(--danger); text-decoration: line-through; cursor: default; }
 /* One line among others: in the type and colour of where it stands, with no room of its own. */
 .md-inline .markdown-viewer, .md-inline .markdown-body { font: inherit; color: inherit; line-height: inherit; }
 .md-inline .markdown-viewer:not([hidden]) { display: inline; }
@@ -29,7 +29,7 @@ span.markdown-body::before, span.markdown-body::after { display: none !important
 .msg .markdown-body :is(th, td) { padding: 4px 10px; }
 .msg .markdown-body blockquote { margin-inline: 0; padding: 0 0 0 10px; }
 .msg .markdown-body pre { padding: 8px 10px; line-height: 1.55; }
-.msg.owner .markdown-body :is(a, .md-link) { color: var(--accent-ink); }
+.msg.owner .markdown-body :is(a, .md-link, span.md-link.md-link-missing) { color: var(--accent-ink); }
 .msg.owner .markdown-body a { text-decoration: underline; }
 .msg.owner .markdown-body :is(code, pre, tr, th, td) { background: var(--veil); color: inherit; border-color: var(--accent-line); }
 .msg.owner .markdown-body pre code { background: transparent; }

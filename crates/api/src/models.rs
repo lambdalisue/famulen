@@ -414,12 +414,13 @@ impl ModelService for Api {
         let all = &self.app.conversations;
         let used = all.spent_between(from, to).or_fail()?;
         let total = used.iter().map(|(_, spent)| *spent).sum();
+        let names = self.app.records.names();
         let conversations = used
             .into_iter()
             .take(NAMED)
             .filter_map(|(id, spent)| {
                 let c = all.get(id).transpose()?;
-                Some(c.and_then(|c| self.conversation(c, "", spent)))
+                Some(c.and_then(|c| self.conversation(&names, c, "", spent)))
             })
             .collect::<anyhow::Result<_>>()
             .or_fail()?;
