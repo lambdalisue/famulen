@@ -4,6 +4,7 @@ import { ErrorState, IconButton } from "~/components/ui";
 import { type ConsoleMessage, Speaker } from "~/gen/famulen/v1/console_pb";
 import * as icons from "~/lib/icons";
 import { pointOut, offsetIn } from "~/lib/scroll";
+import { createStill } from "~/lib/still";
 import type { createThread } from "~/lib/thread";
 
 /** A message and the replies to it, over or under the conversation. Its newest stays in sight until the owner scrolls up. */
@@ -18,11 +19,14 @@ export default function Thread(props: {
   let list: HTMLDivElement | undefined;
   let said: HTMLDivElement | undefined;
   let follows = true;
+  const waited = createStill();
   onMount(() => {
     if (!list || !said) return;
     const seen = list;
     const sized = new ResizeObserver(() => {
       if (follows) seen.scrollTop = seen.scrollHeight;
+      else waited.hold(seen);
+      waited.mark(seen);
     });
     sized.observe(seen);
     sized.observe(said);
@@ -65,6 +69,7 @@ export default function Thread(props: {
           if (height - top - room < 40) follows = true;
           else if (top < was.top && height === was.height && room === was.room) follows = false;
           was = { top, height, room };
+          waited.mark(e.currentTarget);
         }}
       >
         <div class="said" ref={said}>

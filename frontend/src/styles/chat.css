@@ -37,6 +37,7 @@
 .working-text { min-width: 0; overflow-wrap: anywhere; }
 .working-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--info); animation: working 1s ease-in-out infinite alternate; }
 @keyframes working { to { opacity: .25; } }
+.asked-home { display: contents; }
 #approvals { flex: none; max-height: 55%; overflow-y: auto; padding: 2px var(--s4) 10px; display: flex; flex-direction: column; gap: 10px; }
 #approvals:not(:has(> :not([hidden]))) { display: none; }
 /* The secretary's paper: what is asked stands at the top, what it is of in a table. */

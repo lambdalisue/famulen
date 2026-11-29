@@ -24,6 +24,7 @@ import { working } from "~/lib/events";
 import { createKept, createSame } from "~/lib/kept";
 import { excerptOf } from "~/lib/records";
 import { offsetIn, pointOut } from "~/lib/scroll";
+import { createStill } from "~/lib/still";
 import { createTalk, createTalks, forgetLast, go, lastOpen, NOTICES, openTalk, type Place, place, restorePlace, titleOf } from "~/lib/talks";
 import { createThread } from "~/lib/thread";
 import { useOwner } from "~/lib/owner";
@@ -33,7 +34,7 @@ import { Button, Callout, EmptyState, ErrorState, Icon, IconButton, Keyed, SendT
 import { createResizer } from "~/components/ui/resize";
 
 /** What waits for the owner. What is of a conversation that is not on screen is kept there, with what was begun in it. */
-function Inbox(props: { aide: string; shows: (conversation: bigint) => boolean }) {
+function Inbox(props: { aide: string; shows: (conversation: bigint) => boolean; ref: (el: HTMLDivElement) => void }) {
   const inbox = createKept(() => inboxQuery());
   const heldOnes = createSame(HeldInputSchema, () => inbox()?.held ?? [], (h) => h.id);
   const approvals = createSame(ApprovalSchema, () => inbox()?.approvals ?? [], (r) => r.id);
@@ -50,7 +51,7 @@ function Inbox(props: { aide: string; shows: (conversation: bigint) => boolean }
     return true;
   };
   return (
-    <div id="approvals">
+    <div id="approvals" ref={props.ref}>
       <For each={heldOnes()}>
         {(h) => (
           <div class="approval" hidden={!props.shows(h.conversation)}>
@@ -274,6 +275,7 @@ export default function Chat(props: { open: boolean; setOpen: (open: boolean) =>
   let was = { top: 0, height: 0, room: 0 };
   /** The message at the top of what is seen and the part of it there, and how far below the top each begins. */
   let reading: { id: string; at: number; part: Element; partAt: number } | undefined;
+  const waited = createStill();
   const offset = (message: Element, seen: HTMLElement) => message.getBoundingClientRect().top - seen.getBoundingClientRect().top;
   const mark = (seen: HTMLElement) => {
     const top = seen.getBoundingClientRect().top;
@@ -303,7 +305,8 @@ export default function Chat(props: { open: boolean; setOpen: (open: boolean) =>
     if (room === 0) return;
     if (height - top - room < 40) follows = !seeking;
     else if (top < was.top && height === was.height && room === was.room) follows = false;
-    if (!follows && height !== was.height) hold(seen);
+    if (!follows && height !== was.height && !waited.hold(seen)) hold(seen);
+    waited.mark(seen);
     mark(seen);
     readOn(seen);
   };
@@ -317,7 +320,8 @@ export default function Chat(props: { open: boolean; setOpen: (open: boolean) =>
     const sized = new ResizeObserver(() => {
       if (seen.clientHeight === 0) return;
       if (follows) seen.scrollTop = seen.scrollHeight;
-      else hold(seen);
+      else if (!waited.hold(seen)) hold(seen);
+      waited.mark(seen);
       mark(seen);
       readOn(seen);
     });
@@ -369,9 +373,21 @@ export default function Chat(props: { open: boolean; setOpen: (open: boolean) =>
   });
   // Open over the page, the conversation is all a finger moves.
   holdPageBehind({ over: () => column, on: () => props.open && narrow() });
+  let home!: HTMLDivElement;
+  let asked!: HTMLDivElement;
+  // On a narrow screen what waits is read in one scroll with what is said. It is
+  // moved rather than drawn again there, which keeps what was begun in it.
+  createEffect(() => {
+    const at = place().kind;
+    const within =
+      at === "all" ? (root() === undefined ? "#messages" : ".thread-said") : at === "talk" || at === "notices" ? ".talk-said" : undefined;
+    const said = narrow() && within ? column?.querySelector(`${within} > .said`) : undefined;
+    const to = said ?? home;
+    if (asked.parentElement !== to) to.append(asked);
+  });
   /** The list shows beneath what was opened from it while that is swiped away. */
   const [beneath, setBeneath] = createSignal(false);
-  const swiped = () => [...(column?.querySelectorAll<HTMLElement>(":scope > :is(.talk-head, .talk-said, .talk-new, .talk:not([hidden]), #approvals, .arrival)") ?? [])];
+  const swiped = () => [...(column?.querySelectorAll<HTMLElement>(":scope > :is(.talk-head, .talk-said, .talk-new, .talk:not([hidden]), .arrival), :scope > .asked-home > #approvals") ?? [])];
   const swipe = createSwipeBack({
     area: () => column,
     can: () => isNarrow() && props.open && place().kind !== "list" && !document.body.classList.contains("chat-moving"),
@@ -632,7 +648,9 @@ export default function Chat(props: { open: boolean; setOpen: (open: boolean) =>
             {(id) => <Thread thread={thread} root={id} aide={aide()} tz={tz()} onReply={reply} onClose={() => openThread(undefined)} />}
           </Show>
         </div>
-        <Inbox aide={aide()} shows={shows} />
+        <div class="asked-home" ref={home}>
+          <Inbox aide={aide()} shows={shows} ref={(el) => (asked = el)} />
+        </div>
         <Show when={arrived() !== undefined}>
           <div class="arrival" role="status">
             <Icon svg={icons.bell} size={16} />
