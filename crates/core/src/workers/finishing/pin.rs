@@ -53,9 +53,29 @@ pub(super) fn credential_key(listing: &str) -> Option<String> {
                 || matches!(last, "extraheader" | "cookiefile" | "smtppass")
                 || last.ends_with("token")
                 || last.ends_with("password")
-                || (last == "helper" && value.contains("password=")));
+                || (last == "helper" && value.contains("password=") && !asks_gh(value)));
         holds.then(|| unaddressed(key))
     })
+}
+
+/// Whether `helper` is, as a whole, the shell function that asks `gh` for one
+/// user's password at each use. It is not read in parts: shell can join a key
+/// written beside a command substitution to what that substitution gives.
+fn asks_gh(helper: &str) -> bool {
+    let named = |name: &str| {
+        !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+    };
+    helper
+        .strip_prefix(r#"!f() { test "$1" = get || exit 0; echo username="#)
+        .and_then(|rest| rest.split_once(r#"; echo password="$(gh auth token -h "#))
+        .and_then(|(user, rest)| {
+            let (host, asked) = rest.strip_suffix(r#")"; }; f"#)?.split_once(" -u ")?;
+            Some(named(user) && named(host) && asked == user)
+        })
+        .unwrap_or(false)
 }
 
 /// Whether an http address in `text` says who is asking.

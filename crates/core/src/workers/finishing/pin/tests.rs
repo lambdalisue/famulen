@@ -75,6 +75,38 @@ fn a_key_kept_in_git_settings_is_named_and_never_told() {
         named("credential.helper\n!f() { echo password=tok; }; f\0"),
         Some("credential.helper".into())
     );
+    assert_eq!(
+        named("credential.helper\n!f() { echo password=$(pass a); echo password=tok; }; f\0"),
+        Some("credential.helper".into())
+    );
+    // A helper that is nothing but asking gh at each use keeps no key.
+    let asking = r#"!f() { test "$1" = get || exit 0; echo username=a-b; echo password="$(gh auth token -h github.com -u a-b)"; }; f"#;
+    assert_eq!(
+        named(&format!("credential.https://github.com.helper\n{asking}\0")),
+        None
+    );
+    // Anything but that whole shape may hold the key itself.
+    for (part, changed) in [
+        ("; }; f", "; }; f; echo password=tok"),
+        ("!f()", "!echo password=tok; f()"),
+        (")\";", ");tok\";"),
+        (")\";", ")tok\";"),
+        ("$(gh", "$(printf${IFS}tok;/gh"),
+        ("$(gh", "$(/tmp/gh"),
+        ("-u a-b)", "-u a-b || echo tok)"),
+        ("-u a-b)", "-u other)"),
+        ("username=a-b", "username=a-b; echo password=tok"),
+        ("github.com", "github.com;echo${IFS}tok"),
+        ("a-b", "ghp_tok"),
+    ] {
+        let helper = asking.replace(part, changed);
+        assert_ne!(helper, asking, "{part}");
+        assert_eq!(
+            named(&format!("credential.helper\n{helper}\0")),
+            Some("credential.helper".into()),
+            "{helper}"
+        );
+    }
     assert_eq!(named("github.token\ntok\0"), Some("github.token".into()));
     assert_eq!(
         named(
