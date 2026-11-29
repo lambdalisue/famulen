@@ -25,6 +25,8 @@ export type Top = {
   workgroup: string;
   confirms: number;
   tasks: number;
+  /** What arrived to be answered while the owner is elsewhere, told in place of the clock. */
+  banner?: string;
 };
 
 /** Boxes at one place, one for each brightness its lines have. */
@@ -64,8 +66,10 @@ function top(t: Top, art: Draw): { texts: TextBox[]; images: ImageBox[] } {
   ];
   return {
     texts: [
-      { name: "clock", x: 14, y: 6, w: 190, h: 32, padding: 0, text: t.clock, level: 3 },
-      { name: "group", x: 206, y: 6, w: 230, h: 32, padding: 0, text: clip(t.workgroup, 220), level: 2 },
+      t.banner
+        ? { name: "clock", x: 14, y: 6, w: 422, h: 32, padding: 0, text: clip(t.banner, 420), level: 4 }
+        : { name: "clock", x: 14, y: 6, w: 190, h: 32, padding: 0, text: t.clock, level: 3 },
+      { name: "group", x: 206, y: 6, w: 230, h: 32, padding: 0, text: t.banner ? "" : clip(t.workgroup, 220), level: 2 },
     ],
     images: [{ name: "status", x: 446, y: 9, w: 120, h: 24, png: art(120, 24, marks) }],
   };
@@ -92,7 +96,7 @@ function scrollbar(name: string, x: number, y: number, h: number, at: number, of
 }
 
 
-/** The conversation, which the glasses open on. */
+/** A conversation, or the notices read as one. */
 export type Talk = {
   /** The lines of what is shown now, already broken. */
   lines: Line[];
@@ -113,39 +117,7 @@ export function talkScreen(t: Top, talk: Talk, art: Draw = draw): Page {
 }
 
 
-/** The menu: a narrow list on the left, what the chosen item holds on the right. */
-export type MenuItem = { icon: IconName; label: string; count?: number };
-
-export type Card = { icon: IconName; title: string; note: string; lines: Line[] };
-
-const MENU = { x: 10, y: 44, w: 206, h: 232, padding: 28 };
-const CARD = { x: 222, y: 44, w: 344, h: 234, padding: 12 };
-export const CARD_WIDTH = CARD.w - 2 * CARD.padding;
-export const CARD_LINES = linesIn(CARD.h, CARD.padding) - 1;
-
-export function menuScreen(t: Top, items: MenuItem[], selected: number, card: Card, art: Draw = draw): Page {
-  const names = items.map((m, i) => ({
-    text: ` ${m.label}${m.count ? `   ${m.count}` : ""}`,
-    level: (i === selected ? 4 : 2) as Level,
-  }));
-  const column: Mark[] = items.map((m, i) => ({ icon: m.icon, x: 0, y: i * LINE + 1, level: i === selected ? 4 : 2 }));
-  const head = { text: `${pad("", 30)}${card.title}${card.note ? `   ${card.note}` : ""}`, level: 3 as Level };
-  return page(
-    t,
-    art,
-    [
-      ...stacked("menu", { ...MENU, border: 2, capture: true }, names),
-      ...stacked("card", { ...CARD, border: 2 }, [head, ...card.lines.slice(0, CARD_LINES)]),
-    ],
-    [
-      { name: "column", x: MENU.x + 6, y: MENU.y + MENU.padding, w: 24, h: items.length * LINE, png: art(24, items.length * LINE, column) },
-      { name: "cardicon", x: CARD.x + CARD.padding, y: CARD.y + CARD.padding + 1, w: 24, h: 24, png: art(24, 24, [{ icon: card.icon, x: 0, y: 0, level: 3 }]) },
-    ],
-  );
-}
-
-
-/** A list: today's events, tasks, what waits for an answer, memos. */
+/** A list: the inbox, conversations, today's events, tasks, memos. */
 export type Row = { text: string; level: Level };
 
 const HEAD = { x: 56, y: 48, w: 500, h: 32, padding: 0 };
@@ -232,6 +204,9 @@ export function heldScreen(t: Top, held: Held, choices: string[], selected: numb
 }
 
 
+/** How listening ends, told while it goes on: only these end it. */
+export const LISTEN_HINT = "タップで送る · ダブルタップでやめる（送らない）";
+
 /** Listening: what was said before, dim, and what is heard now in a box at the bottom. */
 export const HEARD = { x: 140, y: 160, w: 344, h: 120, padding: 10 };
 export const HEARD_WIDTH = HEARD.w - 2 * HEARD.padding;
@@ -246,7 +221,7 @@ export function listenScreen(t: Top, before: Line[], about: string | undefined, 
     t,
     art,
     [
-      ...stacked("before", { x: 20, y: 44, w: 536, h: 108, padding: 12, border: 1 }, before.slice(0, 3).map((l) => ({ ...l, level: 1 }))),
+      ...stacked("before", { x: 20, y: 44, w: 536, h: 108, padding: 12, border: 1 }, [...before.slice(0, 2).map((l) => ({ ...l, level: 1 as Level })), { text: LISTEN_HINT, level: 2 }]),
       { name: "listen", x: 88, y: 160, w: 400, h: 120, padding: 0, text: "", level: 4, border: 4 },
       ...stacked("heard", { ...HEARD, capture: true }, lines),
     ],

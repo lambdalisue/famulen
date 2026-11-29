@@ -1,9 +1,13 @@
 /**
- * The secretary on the Even G2: the conversation the glasses open on, a menu
- * of what to look at on the spot, and talking by voice.
+ * The secretary on the Even G2: an inbox the glasses open on, with what waits
+ * for an answer first, the notices next and then the conversations, today,
+ * tasks and memos; and talking by voice.
  *
- * Tap talks, a swipe goes up and down, a long press opens the menu, a double
- * tap goes back, and on the conversation asks whether to leave.
+ * The same input does the same everywhere: a tap opens or decides, a double tap
+ * goes back and on the inbox asks whether to leave, a swipe moves or turns the
+ * page, and only a long press listens. While listening, a tap sends and a
+ * double tap stops without sending. A tap that would answer an approval only
+ * readies the answer; a second tap on it sends it, so a stray tap gives nothing.
  */
 
 import { ApprovalAnswer, type Approval, type ApprovalGiven, type ConsoleEvent, type ConsoleMessage, type Conversation, type ConversationNotices, Speaker } from "~/gen/famulen/v1/console_pb";
@@ -13,12 +17,8 @@ import { api } from "~/lib/api";
 import { addDays, clock, dayIn, hm, localDate, WEEKDAYS, weekdayIndex } from "~/lib/dates";
 import { excerptOf, isOver, OWNER, plainText, SECRETARY, valueOf, WORKER } from "~/lib/records";
 import type { Glasses, Input } from "./even";
-import type { IconName } from "./icons";
 import { type Level, type Page, Painter } from "./page";
 import {
-  CARD_LINES,
-  CARD_WIDTH,
-  type Card,
   type Draw,
   dots,
   draw,
@@ -28,8 +28,6 @@ import {
   type Line,
   listenScreen,
   listScreen,
-  type MenuItem,
-  menuScreen,
   ROW_WIDTH,
   type Row,
   TALK_LINES,
@@ -51,18 +49,36 @@ const VIEW = "Even G2";
 /** Where in the talk the owner is: pages are put before and after it as what is held changes. */
 type Place = { id: bigint; within: number };
 
+type Confirm = {
+  name: "confirm";
+  id: bigint;
+  selected: number;
+  page: number;
+  /** The replies given to the questions before the one asked now. */
+  replies: string[];
+  /** The choices marked on a question that takes several. */
+  marked: number[];
+  /** The answer one tap readied; a second tap on it sends it. */
+  armed: number | undefined;
+};
+
 type Screen =
+  | { name: "inbox"; selected: number }
   | { name: "talk"; place: Place | undefined }
-  | { name: "menu"; selected: number }
   | { name: "talks"; selected: number }
   | { name: "today"; selected: number }
   | { name: "tasks"; selected: number }
   | { name: "task"; id: string; selected: number }
-  | { name: "confirms"; selected: number }
-  | { name: "confirm"; id: bigint; selected: number; page: number; replies: string[] }
+  | Confirm
   | { name: "memos"; selected: number }
   | { name: "memo"; id: string; page: number }
   | { name: "listen"; about?: string; replyTo?: bigint; heard: string; back: Screen };
+
+/** What a row of the inbox opens. */
+type InboxItem = { approval: Approval } | { open: "notices" } | { open: "talks" | "today" | "tasks" | "memos"; label: string };
+
+/** What a choice on an approval does when it is tapped. */
+type Choice = { label: string; does: { answer: ApprovalAnswer } | { reply: string } | { mark: number } | "replies" };
 
 type Data = {
   aide: string;
@@ -77,13 +93,19 @@ type Data = {
   memos: Rec[];
 };
 
-const MENU: { icon: IconName; label: string; screen: Screen["name"] }[] = [
-  { icon: "talk", label: "会話", screen: "talks" },
-  { icon: "calendar", label: "今日の予定", screen: "today" },
-  { icon: "tasks", label: "タスク", screen: "tasks" },
-  { icon: "confirm", label: "確認", screen: "confirms" },
-  { icon: "memos", label: "メモ", screen: "memos" },
-];
+const ENTRIES = [
+  { open: "talks", label: "会話" },
+  { open: "today", label: "今日の予定" },
+  { open: "tasks", label: "タスク" },
+  { open: "memos", label: "メモ" },
+] as const;
+
+/** How the gateway names a held change to a service definition. */
+const CHANGE_DEFINITION = "definitions.change_definition";
+/** What sends the marked choices of a question that takes several. */
+const REPLY = "これで答える";
+/** What leaves a question unanswered here, as the console's button says. */
+const NOT_HERE = "ここでは答えない";
 
 /**
  * Words that answer the one approval on screen when they are all that is said,
@@ -129,7 +151,9 @@ export class G2 {
   #glasses: Glasses;
   #painter: Painter;
   #draw: Draw;
-  #screen: Screen = { name: "talk", place: undefined };
+  #screen: Screen = { name: "inbox", selected: 0 };
+  /** The approvals the inbox has shown; those it has not are told on top elsewhere. */
+  #seen = new Set<bigint>();
   #data: Data = { aide: "秘書", tz: "Asia/Tokyo", workgroup: "すべて", talks: [], notices: undefined, messages: [], approvals: [], events: [], tasks: [], memos: [] };
   #talk: bigint | undefined;
   /** Whose messages are held, and whether notices remain before the oldest of them. */
@@ -200,6 +224,7 @@ export class G2 {
   async #load() {
     // Loads overlap; only the one begun last is kept.
     const asked = ++this.#loads;
+    const talk = this.#talk;
     const [persona, workgroups, talks, inbox] = await Promise.all([
       api.settings.getPersona({}),
       api.workgroups.listWorkgroups({}),
@@ -213,7 +238,6 @@ export class G2 {
       api.records.listRecords({ kind: "tasks", workgroup: ALL }),
       api.records.listRecords({ kind: "memos", workgroup: ALL }),
     ]);
-    if (this.#talk === undefined && !this.#fresh) this.#talk = talks.conversations[0]?.id ?? (talks.notices?.last ? NOTICES : undefined);
     if (asked !== this.#loads) return;
     this.#data = {
       aide: persona.name || "秘書",
@@ -227,7 +251,17 @@ export class G2 {
       tasks: tasks.records,
       memos: memos.records.sort((a, b) => b.updated.localeCompare(a.updated)),
     };
-    await this.#loadMessages();
+    // What was opened meanwhile has read its messages on opening.
+    if (this.#talk === talk) await this.#loadMessages();
+  }
+
+  async #loadTalks() {
+    const asked = this.#loads;
+    const talks = await api.console.listConversations({ workgroup: ALL, limit: 12, also: this.#talk ?? NOTICES });
+    // A whole load begun meanwhile has read them as well, with the rest.
+    if (asked !== this.#loads) return;
+    this.#data.talks = talks.conversations;
+    this.#data.notices = talks.notices;
   }
 
   async #loadMessages() {
@@ -256,9 +290,9 @@ export class G2 {
     this.#data.messages = messages;
     this.#held = talk;
     this.#more = notices && more;
-    // What the glasses open on is read, as the console marks a conversation it opens.
+    // A conversation on screen is read, as the console marks one it opens; the inbox only counts what is unread.
     const last = messages.at(-1);
-    if (last && last.id > got.readTo) await api.console.readConversation({ conversation: talk, message: last.id, workgroup: ALL }).catch(() => undefined);
+    if (last && last.id > got.readTo && this.#screen.name === "talk") await api.console.readConversation({ conversation: talk, message: last.id, workgroup: ALL }).catch(() => undefined);
   }
 
   async #older() {
@@ -294,11 +328,10 @@ export class G2 {
   async #take(event: ConsoleEvent["event"]) {
     if (event.case === "message") {
       const m = event.value;
-      // With no conversation yet, the first one begun is the one to show, unless the owner asked for a new one.
-      if (this.#talk === undefined && !this.#fresh && m.conversation) this.#talk = m.notice ? NOTICES : m.conversation;
       const here = this.#talk === NOTICES ? m.notice !== "" : m.conversation === this.#talk;
       if (m.who === Speaker.AIDE && here) this.#think(false, 0);
-      if (here) await this.#loadMessages();
+      // Whatever is open, a message changes what the inbox and the list of conversations tell.
+      await Promise.all([here ? this.#loadMessages() : undefined, this.#loadTalks()]);
     } else if (event.case === "working") {
       // Only what was said from here is waited on; the console tells how long it lasts unless told again.
       if (this.#awaiting) this.#think(event.value.text !== "", event.value.seconds);
@@ -321,11 +354,16 @@ export class G2 {
     const now = Math.floor(Date.now() / 1000);
     const day = dayIn(now, this.#data.tz);
     const [, m, d] = day.split("-").map(Number);
+    const s = this.#screen.name;
+    const unseen = s === "inbox" || s === "confirm" || s === "listen" ? 0 : this.#data.approvals.filter((a) => !this.#seen.has(a.id)).length;
+    // The conversation has room to say it under the last exchange; elsewhere only the top has.
+    const told = s === "talk" ? "" : this.#notice;
     return {
       clock: `${clock(now, this.#data.tz)}  ${m}/${d} ${WEEKDAYS[weekdayIndex(day)]}`,
       workgroup: this.#data.workgroup,
       confirms: this.#data.approvals.length,
       tasks: this.#ownTasks().length,
+      banner: told || (unseen ? `新しい確認 ${unseen} · 受信箱で答える` : undefined),
     };
   }
 
@@ -432,14 +470,19 @@ export class G2 {
     const top = this.#top();
     const art = this.#draw;
     switch (s.name) {
+      case "inbox": {
+        for (const a of this.#data.approvals) this.#seen.add(a.id);
+        const items = this.#inbox();
+        const rows = items.map((item) => this.#inboxRow(item));
+        const waiting = this.#data.approvals.length;
+        return listScreen(top, { icon: "confirm", title: "受信箱", note: `${waiting ? `確認 ${waiting} · ` : ""}長押しで話す` }, rows, Math.min(s.selected, rows.length - 1), [], art);
+      }
       case "talk": {
         const pages = this.#talkPages();
         const { all } = pages;
         const at = this.#at(s.place, pages);
         return talkScreen(top, { lines: all[at], at, of: all.length }, art);
       }
-      case "menu":
-        return menuScreen(top, this.#menuItems(), s.selected, this.#card(MENU[s.selected].screen), art);
       case "talks": {
         const rows: Row[] = [{ text: "新しい話", level: 2 }, ...this.#noticeRows(), ...this.#data.talks.map((c) => this.#talkRow(c))];
         return listScreen(top, { icon: "talk", title: "会話", note: `${this.#data.talks.length} 件` }, rows, s.selected, [], art);
@@ -468,22 +511,17 @@ export class G2 {
           .join(" · ");
         return heldScreen(top, { icon: "tasks", title: clip(plainText(t.title), 300), note, body: [], at: 0, of: 1 }, this.#taskChoices(t), s.selected, art);
       }
-      case "confirms": {
-        const rows = this.#data.approvals.map((a) => ({
-          text: `${pad(`□ ${clip(a.deed || a.tool, ROW_WIDTH - 110)}`, ROW_WIDTH - 90)}${clock(a.createdAt, this.#data.tz)}`,
-          level: 2 as Level,
-        }));
-        return listScreen(top, { icon: "confirm", title: "確認", note: `待っている ${rows.length}` }, rows, s.selected, [], art);
-      }
       case "confirm": {
         const a = this.#data.approvals.find((x) => x.id === s.id);
         if (!a) return this.#back();
-        const body = this.#confirmPages(a, this.#confirmChoices(a, s.replies.length).length);
+        const choices = this.#confirmChoices(a, s);
+        const body = this.#confirmPages(a, s, choices.length);
         const page = Math.min(s.page, body.length - 1);
+        const labels = choices.map((c, i) => (i === s.armed ? `${c.label} · もう一度タップで決める` : c.label));
         return heldScreen(
           top,
           { icon: "confirm", title: clip(a.deed || a.tool, 300), note: [a.place, clock(a.createdAt, this.#data.tz)].filter(Boolean).join(" · "), body: body[page], at: page, of: body.length },
-          this.#confirmChoices(a, s.replies.length),
+          labels,
           s.selected,
           art,
         );
@@ -512,16 +550,27 @@ export class G2 {
 
   /** Where a screen whose item is gone goes instead. */
   #back(): Page {
-    this.#screen = { name: "talk", place: undefined };
+    this.#screen = { name: "inbox", selected: 0 };
     return this.#page();
   }
 
-  #menuItems(): MenuItem[] {
-    return MENU.map((m) => ({
-      icon: m.icon,
-      label: m.label,
-      count: m.screen === "tasks" ? this.#ownTasks().length : m.screen === "confirms" ? this.#data.approvals.length : undefined,
-    }));
+  /** The inbox in the order shown: every approval that waits, whatever asked it, then the notices, then the rest. */
+  #inbox(): InboxItem[] {
+    const notices: InboxItem[] = this.#data.notices?.last ? [{ open: "notices" }] : [];
+    return [...this.#data.approvals.map((approval) => ({ approval })), ...notices, ...ENTRIES];
+  }
+
+  #inboxRow(item: InboxItem): Row {
+    if ("approval" in item) {
+      const a = item.approval;
+      return { text: `${pad(`確認  ${clip(a.deed || a.tool, ROW_WIDTH - 150)}`, ROW_WIDTH - 90)}${clock(a.createdAt, this.#data.tz)}`, level: 3 };
+    }
+    if (item.open === "notices") {
+      const unread = this.#data.notices?.unread ?? 0;
+      return { text: `通知${unread ? `  未読 ${unread}` : ""}`, level: unread ? 3 : 2 };
+    }
+    const count = item.open === "tasks" ? this.#ownTasks().length : item.open === "today" ? this.#data.events.length : 0;
+    return { text: `${item.label}${count ? `  ${count}` : ""}`, level: 2 };
   }
 
   #noticeRows(): Row[] {
@@ -541,77 +590,48 @@ export class G2 {
     return { text: `${clip(c.title || "（題なし）", ROW_WIDTH - 60)}${unread}`, level: c.id === this.#talk ? 3 : 2 };
   }
 
-  /** What the menu shows of an item, beside the list. */
-  #card(screen: Screen["name"]): Card {
-    const cut = (text: string) => clip(text, CARD_WIDTH);
-    switch (screen) {
-      case "talks": {
-        const lines = this.#data.talks.slice(0, CARD_LINES).map((c) => ({ text: cut(c.title || "（題なし）"), level: (c.id === this.#talk ? 4 : 2) as Level }));
-        return { icon: "talk", title: "会話", note: `${this.#data.talks.length} 件`, lines };
-      }
-      case "today": {
-        const next = this.#nextEvent();
-        const lines: Line[] = [];
-        if (next) {
-          lines.push({ text: cut(`${hm(next.start)}  ${this.#eventTitle(next)}`), level: 4 });
-          lines.push({ text: cut([this.#untilText(next), next.meeting ? "Meet" : next.location].filter(Boolean).join(" · ")), level: 3 }, { text: "", level: 2 });
-        }
-        const after = next ? this.#data.events.slice(this.#data.events.indexOf(next) + 1) : [];
-        lines.push(...after.map((e) => ({ text: cut(`${e.allDay ? "終日" : hm(e.start)}  ${this.#eventTitle(e)}`), level: 2 as Level })));
-        if (!next) lines.push({ text: "これからの予定はない", level: 2 });
-        return { icon: "calendar", title: "今日の予定", note: `${this.#data.events.length} 件`, lines };
-      }
-      case "tasks": {
-        const list = this.#taskList().filter((t) => !isOver(t));
-        const lines = list.map((t, i) => ({ text: cut(`□ ${plainText(t.title)}`), level: (i === 0 ? 4 : 2) as Level }));
-        return { icon: "tasks", title: "タスク", note: `${this.#ownTasks().length} 件`, lines };
-      }
-      case "confirms": {
-        const first = this.#data.approvals[0];
-        const lines: Line[] = first
-          ? [{ text: cut(first.deed || first.tool), level: 4 }, ...wrap(approvalText(first), CARD_WIDTH).map((text) => ({ text, level: 3 as Level }))]
-          : [{ text: "待っているものはない", level: 2 }];
-        return { icon: "confirm", title: "確認", note: `${this.#data.approvals.length} 件`, lines };
-      }
-      default: {
-        const first = this.#data.memos[0];
-        const lines: Line[] = first
-          ? [
-              { text: cut(plainText(first.title)), level: 4 },
-              ...wrap(excerptOf(first.notes, 60), CARD_WIDTH).slice(0, 2).map((text) => ({ text, level: 3 as Level })),
-              { text: "", level: 2 },
-              ...this.#data.memos.slice(1).map((m) => ({ text: cut(plainText(m.title)), level: 2 as Level })),
-            ]
-          : [{ text: "メモはない", level: 2 }];
-        return { icon: "memos", title: "メモ", note: `${this.#data.memos.length} 件`, lines };
-      }
-    }
-  }
-
-  /** What can be done with a task; one a worker runs is not handed to anyone else from here. */
-  #taskActions(t: Rec): { label: string; act: "finish" | "hand" | "talk" }[] {
+  /** What can be done with a task; one a worker runs is not handed to anyone else from here. Talking about it is a long press. */
+  #taskActions(t: Rec): { label: string; act: "finish" | "hand" }[] {
     const who = valueOf(t, "Assignee");
     const hand = who === WORKER ? [] : [{ label: who === SECRETARY ? "自分でやる" : `${this.#data.aide}に任せる`, act: "hand" as const }];
-    return [{ label: isOver(t) ? "まだに戻す" : "済にする", act: "finish" }, ...hand, { label: "これについて話す", act: "talk" }];
+    return [{ label: isOver(t) ? "まだに戻す" : "済にする", act: "finish" }, ...hand];
   }
 
   #taskChoices(t: Rec): string[] {
     return this.#taskActions(t).map((a) => a.label);
   }
 
-  #confirmPages(a: Approval, choices: number): string[][] {
-    const lines = wrap(approvalText(a), HELD_WIDTH);
+  /** The whole of what is asked, with the question asked now, a page at a time above `choices` answers. */
+  #confirmPages(a: Approval, s: Confirm, choices: number): string[][] {
+    const q = a.questions[s.replies.length];
+    const text = [approvalText(a), a.stillAsked, q?.question ?? ""].filter((t) => t.trim()).join("\n");
+    const lines = wrap(text, HELD_WIDTH);
     const room = heldLines(choices);
     const all: string[][] = [];
     for (let i = 0; i < lines.length; i += room) all.push(lines.slice(i, i + room));
     return all.length ? all : [[]];
   }
 
-  /** The answers an approval takes: its question's choices, one question at a time, or yes and no. */
-  #confirmChoices(a: Approval, answered: number): string[] {
-    const q = a.questions[answered];
-    if (q) return q.choices.map((c) => c.label);
-    return a.once ? ["許す", "やめる"] : ["許す", "やめる", "今後は聞かない"];
+  /**
+   * The answers an approval takes, as the console offers them: allow and deny, and
+   * 今後は常に許可 only where it would hold; or the question's choices, one question
+   * at a time, and leaving it unanswered here.
+   */
+  #confirmChoices(a: Approval, s: Confirm): Choice[] {
+    const q = a.questions[s.replies.length];
+    const notHere: Choice = { label: NOT_HERE, does: { answer: ApprovalAnswer.DENY } };
+    if (q?.several) {
+      const marks = q.choices.map((c, i): Choice => ({ label: `${s.marked.includes(i) ? "■" : "□"} ${c.label}`, does: { mark: i } }));
+      return [...marks, { label: REPLY, does: "replies" }, notHere];
+    }
+    if (q) return [...q.choices.map((c): Choice => ({ label: c.label, does: { reply: c.label } })), notHere];
+    const change = a.tool === CHANGE_DEFINITION;
+    const always: Choice[] = a.once || a.stillAsked || change ? [] : [{ label: "今後は常に許可", does: { answer: ApprovalAnswer.ALWAYS } }];
+    return [
+      { label: change ? "許す" : "許可", does: { answer: ApprovalAnswer.ALLOW } },
+      { label: change ? "断る" : "却下", does: { answer: ApprovalAnswer.DENY } },
+      ...always,
+    ];
   }
 
   async #paint() {
@@ -625,8 +645,8 @@ export class G2 {
   #count(): number {
     const s = this.#screen;
     switch (s.name) {
-      case "menu":
-        return MENU.length;
+      case "inbox":
+        return this.#inbox().length;
       case "talks":
         return this.#choices().length + 1;
       case "today":
@@ -637,11 +657,9 @@ export class G2 {
         const t = this.#data.tasks.find((r) => r.id === s.id);
         return t ? this.#taskChoices(t).length : 0;
       }
-      case "confirms":
-        return this.#data.approvals.length;
       case "confirm": {
         const a = this.#data.approvals.find((x) => x.id === s.id);
-        return a ? this.#confirmChoices(a, s.replies.length).length : 0;
+        return a ? this.#confirmChoices(a, s).length : 0;
       }
       case "memos":
         return this.#data.memos.length;
@@ -666,35 +684,76 @@ export class G2 {
       if (input.kind === "double") return this.#cancel();
       return;
     }
-    if (input.kind === "long") {
-      this.#screen = { name: "menu", selected: 0 };
-      return this.#paint();
-    }
+    if (input.kind === "long") return this.#speak();
     if (input.kind === "double") return this.#goBack();
     if (input.kind === "up" || input.kind === "down") return this.#move(input.kind === "up" ? -1 : 1);
     return this.#tap();
   }
 
+  /** Listen about what is on screen: the notice shown, the approval, event, task or memo chosen. */
+  #speak() {
+    const s = this.#screen;
+    switch (s.name) {
+      case "talk": {
+        const pages = this.#talkPages();
+        // On the notices, what is said answers the one on screen.
+        return this.#listen(undefined, this.#talk === NOTICES ? pages.of[this.#at(s.place, pages)]?.id : undefined);
+      }
+      case "today": {
+        const e = this.#data.events[s.selected];
+        return this.#listen(e ? `予定：${e.allDay ? "終日" : hm(e.start)} ${this.#eventTitle(e)}` : undefined);
+      }
+      case "tasks":
+      case "task": {
+        const t = s.name === "task" ? this.#data.tasks.find((r) => r.id === s.id) : this.#taskList()[s.selected];
+        return this.#listen(t ? `タスク：${plainText(t.title)}` : undefined);
+      }
+      case "confirm": {
+        const a = this.#data.approvals.find((x) => x.id === s.id);
+        return this.#listen(a ? `確認：${a.deed || a.tool}` : undefined);
+      }
+      case "memos":
+      case "memo": {
+        const r = s.name === "memo" ? this.#data.memos.find((x) => x.id === s.id) : this.#data.memos[s.selected];
+        return this.#listen(r ? `メモ：${plainText(r.title)}` : undefined);
+      }
+      default:
+        return this.#listen(undefined);
+    }
+  }
+
   async #goBack() {
     const s = this.#screen;
     switch (s.name) {
-      case "talk":
-        if (s.place) this.#screen = { name: "talk", place: undefined };
-        else return this.#glasses.leave();
-        break;
+      case "inbox":
+        return this.#glasses.leave();
       case "task":
         this.#screen = { name: "tasks", selected: Math.max(0, this.#taskList().findIndex((t) => t.id === s.id)) };
         break;
       case "confirm":
-        this.#screen = { name: "confirms", selected: Math.max(0, this.#data.approvals.findIndex((a) => a.id === s.id)) };
+        // A readied answer is taken back first; nothing is answered on the way out.
+        this.#screen = s.armed !== undefined ? { ...s, armed: undefined } : this.#inboxAt({ approval: s.id });
         break;
       case "memo":
         this.#screen = { name: "memos", selected: Math.max(0, this.#data.memos.findIndex((m) => m.id === s.id)) };
         break;
-      default:
-        this.#screen = { name: "talk", place: undefined };
+      case "talk":
+        this.#screen = this.#inboxAt(this.#talk === NOTICES ? "notices" : "talks");
+        break;
+      case "talks":
+      case "today":
+      case "tasks":
+      case "memos":
+        this.#screen = this.#inboxAt(s.name);
+        break;
     }
     return this.#paint();
+  }
+
+  /** The inbox, on the row the owner came back from. */
+  #inboxAt(from: { approval: bigint } | "notices" | "talks" | "today" | "tasks" | "memos"): Screen {
+    const at = this.#inbox().findIndex((item) => (typeof from === "string" ? "open" in item && item.open === from : "approval" in item && item.approval.id === from.approval));
+    return { name: "inbox", selected: Math.max(0, at) };
   }
 
   async #move(by: -1 | 1) {
@@ -718,13 +777,16 @@ export class G2 {
       this.#screen = { ...s, page: Math.min(Math.max(0, s.page + by), last) };
     } else if (s.name === "confirm") {
       const a = this.#data.approvals.find((x) => x.id === s.id);
-      const pagesOf = a ? this.#confirmPages(a, this.#confirmChoices(a, s.replies.length).length).length : 1;
-      const last = this.#count() - 1;
+      const choices = a ? this.#confirmChoices(a, s).length : 0;
+      const pagesOf = a ? this.#confirmPages(a, s, choices).length : 1;
+      const last = choices - 1;
       // The whole text comes before the answers: past the ends, the text turns its pages.
-      // Turning a page of the text puts the choice back on the first answer, so reading on never lands on 今後は聞かない.
-      if (by < 0 && s.selected === 0 && s.page > 0) this.#screen = { ...s, page: s.page - 1, selected: 0 };
-      else if (by > 0 && s.selected === last && s.page < pagesOf - 1) this.#screen = { ...s, page: s.page + 1, selected: 0 };
-      else this.#screen = { ...s, selected: Math.min(Math.max(0, s.selected + by), last) };
+      // Turning a page of the text puts the choice back on the first answer, so reading on never lands on 今後は常に許可.
+      // Moving takes back a readied answer, so the second tap is on what the first one readied.
+      const moved = { ...s, armed: undefined };
+      if (by < 0 && s.selected === 0 && s.page > 0) this.#screen = { ...moved, page: s.page - 1, selected: 0 };
+      else if (by > 0 && s.selected === last && s.page < pagesOf - 1) this.#screen = { ...moved, page: s.page + 1, selected: 0 };
+      else this.#screen = { ...moved, selected: Math.min(Math.max(0, s.selected + by), Math.max(0, last)) };
     } else if ("selected" in s) {
       this.#screen = { ...s, selected: Math.min(Math.max(0, s.selected + by), Math.max(0, this.#count() - 1)) };
     }
@@ -734,38 +796,26 @@ export class G2 {
   async #tap() {
     const s = this.#screen;
     switch (s.name) {
-      case "talk": {
-        const pages = this.#talkPages();
-        // On the notices, what is said answers the one on screen.
-        return this.#listen(undefined, this.#talk === NOTICES ? pages.of[this.#at(s.place, pages)]?.id : undefined);
-      }
-      case "menu": {
-        const to = MENU[s.selected].screen;
+      case "inbox": {
+        const item = this.#inbox()[Math.min(s.selected, this.#count() - 1)];
+        if (!item) return;
+        if ("approval" in item) {
+          this.#screen = { name: "confirm", id: item.approval.id, selected: 0, page: 0, replies: [], marked: [], armed: undefined };
+          return this.#paint();
+        }
+        if (item.open === "notices") return this.#open(NOTICES);
         const next = this.#nextEvent();
         // Today opens on what comes next; the rest open on their first item.
-        if (to === "today") this.#screen = { name: to, selected: next ? this.#data.events.indexOf(next) : 0 };
-        else if (to === "talks" || to === "tasks" || to === "confirms" || to === "memos") this.#screen = { name: to, selected: 0 };
+        this.#screen = { name: item.open, selected: item.open === "today" && next ? this.#data.events.indexOf(next) : 0 };
         return this.#paint();
       }
       case "talks": {
-        // What was waited on in the conversation left is not waited on here.
-        this.#think(false, 0);
-        this.#notice = "";
         if (s.selected === 0) {
           this.#fresh = true;
-          this.#talk = undefined;
-        } else {
-          this.#fresh = false;
-          this.#talk = this.#choices()[s.selected - 1];
+          return this.#open(undefined);
         }
-        await this.#loadMessages();
-        this.#screen = { name: "talk", place: undefined };
-        return this.#paint();
-      }
-      case "today": {
-        const e = this.#data.events[s.selected];
-        if (!e) return;
-        return this.#listen(`予定：${e.allDay ? "終日" : hm(e.start)} ${this.#eventTitle(e)}`);
+        this.#fresh = false;
+        return this.#open(this.#choices()[s.selected - 1]);
       }
       case "tasks": {
         const t = this.#taskList()[s.selected];
@@ -778,18 +828,11 @@ export class G2 {
         if (!t) return;
         const act = this.#taskActions(t)[s.selected]?.act;
         if (!act) return;
-        if (act === "talk") return this.#listen(`タスク：${plainText(t.title)}`);
         const [name, value] =
           act === "finish" ? ["Status", isOver(t) ? "pending" : "done"] : ["Assignee", valueOf(t, "Assignee") === SECRETARY ? OWNER : SECRETARY];
         await api.records.saveRecord({ kind: "tasks", id: t.id, fields: [{ name, value }] });
         await this.#load();
         this.#screen = { name: "tasks", selected: Math.max(0, this.#taskList().findIndex((r) => r.id === t.id)) };
-        return this.#paint();
-      }
-      case "confirms": {
-        const a = this.#data.approvals[s.selected];
-        if (!a) return;
-        this.#screen = { name: "confirm", id: a.id, selected: 0, page: 0, replies: [] };
         return this.#paint();
       }
       case "confirm":
@@ -800,35 +843,57 @@ export class G2 {
         this.#screen = { name: "memo", id: r.id, page: 0 };
         return this.#paint();
       }
-      case "memo": {
-        const r = this.#data.memos.find((x) => x.id === s.id);
-        if (r) return this.#listen(`メモ：${plainText(r.title)}`);
-      }
     }
   }
 
-  async #answer(s: Extract<Screen, { name: "confirm" }>) {
+  /** Open a conversation, the notices, or none for the next thing said to begin one. */
+  async #open(talk: bigint | undefined) {
+    // What was waited on in the conversation left is not waited on here.
+    this.#think(false, 0);
+    this.#notice = "";
+    this.#talk = talk;
+    this.#screen = { name: "talk", place: undefined };
+    await this.#loadMessages();
+    return this.#paint();
+  }
+
+  async #answer(s: Confirm) {
     const a = this.#data.approvals.find((x) => x.id === s.id);
     if (!a) return;
-    const q = a.questions[s.replies.length];
-    if (q) {
-      const replies = [...s.replies, q.choices[s.selected]?.label ?? ""];
-      if (replies.length < a.questions.length) {
-        this.#screen = { ...s, selected: 0, replies };
-        return this.#paint();
-      }
-      await api.console.answerApproval({ id: a.id, answer: ApprovalAnswer.ALLOW, replies });
-    } else {
-      const answer = [ApprovalAnswer.ALLOW, ApprovalAnswer.DENY, ApprovalAnswer.ALWAYS][s.selected];
-      await api.console.answerApproval({ id: a.id, answer });
+    const choice = this.#confirmChoices(a, s)[s.selected];
+    if (!choice) return;
+    const { does } = choice;
+    if (typeof does === "object" && "mark" in does) {
+      const marked = s.marked.includes(does.mark) ? s.marked.filter((m) => m !== does.mark) : [...s.marked, does.mark].sort((x, y) => x - y);
+      this.#screen = { ...s, marked, armed: undefined };
+      return this.#paint();
     }
+    const q = a.questions[s.replies.length];
+    const reply = does === "replies" ? s.marked.map((m) => q?.choices[m]?.label ?? "").join(", ") : "reply" in does ? does.reply : undefined;
+    if (does === "replies" && !reply) {
+      this.#notice = "選んでから答える";
+      return this.#paint();
+    }
+    // A reply to a question before the last only moves on to the next one.
+    if (reply !== undefined && s.replies.length + 1 < a.questions.length) {
+      this.#screen = { ...s, selected: 0, page: 0, replies: [...s.replies, reply], marked: [], armed: undefined };
+      return this.#paint();
+    }
+    if (s.armed !== s.selected) {
+      this.#screen = { ...s, armed: s.selected };
+      return this.#paint();
+    }
+    if (reply !== undefined) await api.console.answerApproval({ id: a.id, answer: ApprovalAnswer.ALLOW, replies: [...s.replies, reply] });
+    else if (typeof does === "object" && "answer" in does) await api.console.answerApproval({ id: a.id, answer: does.answer });
     await this.#load();
-    this.#screen = this.#data.approvals.length ? { name: "confirms", selected: 0 } : { name: "talk", place: undefined };
+    this.#screen = { name: "inbox", selected: 0 };
     return this.#paint();
   }
 
   async #listen(about: string | undefined, replyTo?: bigint) {
-    const back = this.#screen;
+    const was = this.#screen;
+    // A readied answer is taken back, so the tap that ends listening cannot be what decides it.
+    const back = was.name === "confirm" ? { ...was, armed: undefined } : was;
     this.#screen = { name: "listen", about, replyTo, heard: "", back };
     const listening = new Listening();
     this.#listening = listening;
@@ -909,7 +974,7 @@ export class G2 {
     } catch (e) {
       this.#hearing = false;
       this.#think(false, 0);
-      this.#screen = { name: "talk", place: undefined };
+      this.#screen = s.back;
       this.#fail(e);
     } finally {
       this.#sending = false;
@@ -917,10 +982,13 @@ export class G2 {
   }
 
   async #say(text: string, about: string | undefined, from: Screen, replyTo = 0n) {
+    // Said away from a conversation, it goes on in the one last open, or the newest, unless a new one was asked for.
+    if (this.#talk === undefined && !this.#fresh) this.#talk = this.#data.talks[0]?.id;
     // On the notices, a spoken yes reaches only what the one replied to asked.
     const told = this.#data.messages.find((m) => m.id === replyTo)?.conversation;
-    const shown = this.#shownApprovals().filter((a) => this.#talk !== NOTICES || a.conversation === told);
-    // An approval that asks questions is answered by choosing, from the menu's 確認.
+    // Only an approval that was on screen while speaking can be answered by voice.
+    const shown = from.name !== "talk" ? [] : this.#shownApprovals().filter((a) => this.#talk !== NOTICES || a.conversation === told);
+    // An approval that asks questions is answered by choosing, from the inbox.
     const answer = !about && shown.length === 1 && shown[0].questions.length === 0 ? spokenAnswer(text) : undefined;
     // The words go to the secretary whether or not the answer could be given.
     if (answer !== undefined) await api.console.answerApproval({ id: shown[0].id, answer }).catch((e) => this.#fail(e));
@@ -962,7 +1030,7 @@ function statusWord(status: string): string {
 }
 
 function screenWord(s: Screen): string {
-  return { talk: "会話", menu: "メニュー", talks: "会話", today: "今日の予定", tasks: "タスク", task: "タスク", confirms: "確認", confirm: "確認", memos: "メモ", memo: "メモ", listen: "会話" }[s.name];
+  return { inbox: "受信箱", talk: "会話", talks: "会話", today: "今日の予定", tasks: "タスク", task: "タスク", confirm: "確認", memos: "メモ", memo: "メモ", listen: "会話" }[s.name];
 }
 
 function shortDay(at: string, tz: string): string {

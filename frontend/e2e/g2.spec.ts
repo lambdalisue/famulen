@@ -124,9 +124,42 @@ async function messages(request: APIRequestContext): Promise<Message[]> {
 
 test.describe.configure({ mode: "serial" });
 
+/** Move the selection until the brightest words hold `label`, down first, then up. */
+async function pick(page: Page, label: string) {
+  for (const way of ["down", "up"] as const) {
+    for (let i = 0; i < 40; i++) {
+      const now = await bright(page);
+      if (now.includes(label)) return;
+      await act(page, way);
+      const moved = await expect
+        .poll(() => bright(page), { timeout: 1_500 })
+        .not.toBe(now)
+        .then(() => true)
+        .catch(() => false);
+      if (!moved) break;
+    }
+  }
+  expect(await bright(page)).toContain(label);
+}
+
+type Inbox = { approvals?: { id: string; status: string }[] };
+
+/** Approvals the glasses are told wait, and the answers they send for them. */
+async function holdApprovals(page: Page, approvals: Record<string, unknown>[]) {
+  const answers: { id: string; answer: string; replies?: string[] }[] = [];
+  await page.route(/\/GetInbox$/, (route) => route.fulfill({ json: { approvals: approvals.map((a) => ({ status: "pending", createdAt: "1700000000", ...a })) } }));
+  await page.route(/\/AnswerApproval$/, (route) => {
+    answers.push(route.request().postDataJSON());
+    return route.fulfill({ json: {} });
+  });
+  return answers;
+}
+
+const asksToMerge = { id: "901", tool: "mcp__gh__merge", deed: "e2e PR をマージする", summary: "e2e 全部通っている", input: "{}", conversation: "0" };
+
 test("speaking says why nothing can be heard while the voice has no model", async ({ page }) => {
   await wear(page);
-  await act(page, "tap");
+  await act(page, "long");
   await expect.poll(() => page.evaluate(() => window.fake.microphone)).toBe(true);
   await speak(page, 800, 1600);
   await expect.poll(() => screen(page)).toContain("声の聞き取りのモデルが選ばれていない");
@@ -136,15 +169,13 @@ test("speaking says why nothing can be heard while the voice has no model", asyn
 test("what is said aloud reaches the secretary from the Even G2, and its answer is shown bright", async ({ page, request }) => {
   await giveTheVoiceAModel(request);
   await wear(page);
-  // A new conversation, from the menu's list of them.
-  await act(page, "long");
-  await expect.poll(() => bright(page)).toContain("会話");
+  await pick(page, "会話");
   await act(page, "tap");
-  await expect.poll(() => bright(page)).toContain("新しい話");
+  await pick(page, "新しい話");
   await act(page, "tap");
 
   voice.next = "e2e 眼鏡 15 分遅れるって伝えて";
-  await act(page, "tap");
+  await act(page, "long");
   await expect.poll(() => page.evaluate(() => window.fake.microphone)).toBe(true);
   await speak(page, 2500, 1600);
   await expect.poll(async () => (await messages(request)).find((m) => m.text === voice.next)?.origin).toBe("Even G2");
@@ -156,27 +187,39 @@ test("what is said aloud reaches the secretary from the Even G2, and its answer 
   await expect.poll(() => bright(page)).toContain("e2e 眼鏡 先方に伝えました");
 });
 
-test("nothing said is sent nowhere, and a double tap stops listening", async ({ page, request }) => {
+test("a tap never starts listening, on the inbox or in the conversation", async ({ page }) => {
+  await wear(page);
+  await pick(page, "会話");
+  await act(page, "tap");
+  await act(page, "tap");
+  await act(page, "tap");
+  await expect.poll(() => screen(page)).not.toContain("タップで送る");
+  expect(await page.evaluate(() => window.fake.microphone)).toBe(false);
+});
+
+test("a long press listens, and a double tap stops listening and sends nothing", async ({ page, request }) => {
   await wear(page);
   const before = (await messages(request)).length;
-  await act(page, "tap");
+  await act(page, "long");
   await expect.poll(() => page.evaluate(() => window.fake.microphone)).toBe(true);
+  await expect.poll(() => screen(page)).toContain("ダブルタップでやめる");
   await act(page, "double");
   await expect.poll(() => page.evaluate(() => window.fake.microphone)).toBe(false);
   expect((await messages(request)).length).toBe(before);
   expect(await page.evaluate(() => window.fake.left)).toBe(0);
+  await expect.poll(() => screen(page)).toContain("受信箱");
 });
 
-test("the menu shows what each item holds beside the list, and a double tap goes back and then asks to leave", async ({ page, request }) => {
+test("the glasses open on the inbox, a double tap goes back to it and then asks to leave", async ({ page, request }) => {
   await record(request, "tasks", "e2e 眼鏡 請求書を締めて送る", { fields: { Status: "pending" } });
   await wear(page);
-  await act(page, "long");
-  await act(page, "down");
-  await act(page, "down");
-  await expect.poll(() => bright(page)).toContain("タスク");
+  await expect.poll(() => screen(page)).toContain("受信箱");
+  await pick(page, "タスク");
+  await act(page, "tap");
   await expect.poll(() => screen(page)).toContain("e2e 眼鏡 請求書");
   await act(page, "double");
-  await expect.poll(() => bright(page)).not.toContain("タスク");
+  await expect.poll(() => screen(page)).toContain("受信箱");
+  expect(await page.evaluate(() => window.fake.left)).toBe(0);
   await act(page, "double");
   await expect.poll(() => page.evaluate(() => window.fake.left)).toBe(1);
 });
@@ -184,11 +227,9 @@ test("the menu shows what each item holds beside the list, and a double tap goes
 test("a task is finished from the glasses", async ({ page, request }) => {
   const task = await record(request, "tasks", "e2e 眼鏡 挨拶状の宛先をまとめる", { fields: { Status: "pending" } });
   await wear(page);
-  await act(page, "long");
-  await act(page, "down");
-  await act(page, "down");
+  await pick(page, "タスク");
   await act(page, "tap");
-  for (let i = 0; i < 20 && !(await bright(page)).includes("e2e 眼鏡 挨拶状の宛先をまとめる"); i++) await act(page, "down");
+  await pick(page, "e2e 眼鏡 挨拶状の宛先をまとめる");
   await act(page, "tap");
   await expect.poll(() => bright(page)).toContain("済にする");
   await act(page, "tap");
@@ -200,46 +241,193 @@ test("a task is finished from the glasses", async ({ page, request }) => {
     .toBe("done");
 });
 
-test("what waits for an answer is shown whole and answered from the menu's 確認", async ({ page, request }) => {
+test("what waits for an answer is first in the inbox, shown whole, and denied with two taps", async ({ page, request }) => {
   await call(request, "ConsoleService", "Send", { text: "e2e 眼鏡 e2e-asks", workgroup: "all", newConversation: true });
-  type Inbox = { approvals?: { id: string; status: string }[] };
   const pending = async () => (await call<Inbox>(request, "ConsoleService", "GetInbox")).approvals?.find((a) => a.status === "pending")?.id;
   await expect.poll(pending, { timeout: 20_000 }).toBeTruthy();
   const id = await pending();
+  const waiting = async () => (await call<Inbox>(request, "ConsoleService", "GetInbox")).approvals?.some((a) => a.id === id) ?? false;
+  const sent: { id: string; answer: string }[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/AnswerApproval")) sent.push(r.postDataJSON());
+  });
   await wear(page);
-  await act(page, "long");
-  for (let i = 0; i < 3; i++) await act(page, "down");
   await expect.poll(() => bright(page)).toContain("確認");
   await act(page, "tap");
-  await act(page, "tap");
   await expect.poll(() => screen(page)).toContain("ls");
-  await expect.poll(() => bright(page)).toContain("許す");
+  await expect.poll(() => bright(page)).toContain("許可");
   // Allowed, the call would be let through once more for whichever test asks next.
   await act(page, "down");
-  await expect.poll(() => bright(page)).toContain("やめる");
+  await expect.poll(() => bright(page)).toContain("却下");
   await act(page, "tap");
-  await expect.poll(async () => (await call<Inbox>(request, "ConsoleService", "GetInbox")).approvals?.find((a) => a.id === id)?.status ?? "answered").not.toBe("pending");
+  await expect.poll(() => bright(page)).toContain("もう一度タップ");
+  expect(await waiting()).toBe(true);
+  expect(sent).toEqual([]);
+  await act(page, "tap");
+  await expect.poll(waiting).toBe(false);
+  expect(sent).toEqual([{ id, answer: "APPROVAL_ANSWER_DENY" }]);
+  await expect.poll(() => screen(page)).toContain("受信箱");
 });
 
-test("what was told unasked is one entry of the conversations, and what is said there answers the notice shown", async ({ page, request }) => {
+test("one tap only readies 許可, and moving away or a double tap takes it back", async ({ page }) => {
+  const answers = await holdApprovals(page, [asksToMerge]);
+  await wear(page);
+  // One of no conversation waits in the inbox all the same.
+  await expect.poll(() => bright(page)).toContain("e2e PR をマージする");
+  await act(page, "tap");
+  await expect.poll(() => bright(page)).toContain("許可");
+  await expect.poll(() => screen(page)).toContain("e2e 全部通っている");
+  await act(page, "tap");
+  await expect.poll(() => bright(page)).toContain("もう一度タップ");
+  await act(page, "down");
+  await expect.poll(() => bright(page)).not.toContain("もう一度タップ");
+  await act(page, "up");
+  await act(page, "tap");
+  await expect.poll(() => bright(page)).toContain("もう一度タップ");
+  await act(page, "double");
+  await expect.poll(() => bright(page)).not.toContain("もう一度タップ");
+  expect(answers).toEqual([]);
+  // Listening, even when stopped, takes it back too.
+  await act(page, "tap");
+  await expect.poll(() => bright(page)).toContain("もう一度タップ");
+  await act(page, "long");
+  await expect.poll(() => page.evaluate(() => window.fake.microphone)).toBe(true);
+  await act(page, "double");
+  await expect.poll(() => page.evaluate(() => window.fake.microphone)).toBe(false);
+  await expect.poll(() => bright(page)).not.toContain("もう一度タップ");
+  expect(answers).toEqual([]);
+  await act(page, "tap");
+  await act(page, "tap");
+  await expect.poll(() => answers).toEqual([{ id: "901", answer: "APPROVAL_ANSWER_ALLOW" }]);
+});
+
+test("今後は常に許可 is offered only where it can hold", async ({ page }) => {
+  await holdApprovals(page, [
+    { ...asksToMerge, id: "911", deed: "e2e 一度きり", once: true },
+    { ...asksToMerge, id: "912", deed: "e2e まだ聞く", stillAsked: "e2e この操作は毎回聞く" },
+    { ...asksToMerge, id: "913", deed: "e2e 定義を変える", tool: "definitions.change_definition", input: '{"definition":"e2e","toml":"","why":"","before":""}' },
+    { ...asksToMerge, id: "914", deed: "e2e いつでも" },
+  ]);
+  await wear(page);
+  const offered = async (deed: string) => {
+    await pick(page, deed);
+    await act(page, "tap");
+    await expect.poll(() => screen(page)).toMatch(/却下|断る/);
+    // Every page of the text, read by going on past the last answer.
+    let shown = await screen(page);
+    for (let i = 0; i < 6; i++) {
+      await act(page, "down");
+      shown += await screen(page);
+    }
+    await act(page, "double");
+    await expect.poll(() => screen(page)).toContain("受信箱");
+    return shown;
+  };
+  expect(await offered("e2e 一度きり")).not.toContain("今後は常に許可");
+  const still = await offered("e2e まだ聞く");
+  expect(still).not.toContain("今後は常に許可");
+  expect(still).toContain("e2e この操作は毎回聞く");
+  expect(await offered("e2e 定義を変える")).not.toContain("今後は常に許可");
+  expect(await offered("e2e いつでも")).toContain("今後は常に許可");
+});
+
+test("a question is left unanswered here, or answered with several choices", async ({ page }) => {
+  const answers = await holdApprovals(page, [
+    {
+      ...asksToMerge,
+      id: "921",
+      deed: "e2e どれを使う",
+      questions: [{ question: "e2e どれを使う？", several: true, choices: [{ label: "e2e 赤" }, { label: "e2e 青" }, { label: "e2e 緑" }] }],
+    },
+  ]);
+  await wear(page);
+  await act(page, "tap");
+  await pick(page, "ここでは答えない");
+  await act(page, "tap");
+  await act(page, "tap");
+  await expect.poll(() => answers).toEqual([{ id: "921", answer: "APPROVAL_ANSWER_DENY" }]);
+
+  await expect.poll(() => screen(page)).toContain("受信箱");
+  await act(page, "tap");
+  await pick(page, "これで答える");
+  await act(page, "tap");
+  await expect.poll(() => screen(page)).toContain("選んでから答える");
+  await pick(page, "e2e 赤");
+  await act(page, "tap");
+  await pick(page, "e2e 緑");
+  await act(page, "tap");
+  await expect.poll(() => screen(page)).toContain("■ e2e 緑");
+  await pick(page, "これで答える");
+  await act(page, "tap");
+  await act(page, "tap");
+  await expect.poll(() => answers.at(-1)).toEqual({ id: "921", answer: "APPROVAL_ANSWER_ALLOW", replies: ["e2e 赤, e2e 緑"] });
+});
+
+test("an approval that arrives while elsewhere is told on the top", async ({ page, request }) => {
+  await wear(page);
+  await pick(page, "メモ");
+  await act(page, "tap");
+  await call(request, "ConsoleService", "Send", { text: "e2e 眼鏡 e2e-asks 届く", workgroup: "all", newConversation: true });
+  const pending = async () => (await call<Inbox>(request, "ConsoleService", "GetInbox")).approvals?.find((a) => a.status === "pending")?.id;
+  await expect.poll(pending, { timeout: 20_000 }).toBeTruthy();
+  await expect.poll(() => screen(page)).toContain("新しい確認");
+  await act(page, "double");
+  await expect.poll(() => screen(page)).not.toContain("新しい確認");
+  await call(request, "ConsoleService", "AnswerApproval", { id: await pending(), answer: "APPROVAL_ANSWER_DENY" });
+});
+
+test("what was told unasked is in the inbox, and what is said there answers the notice shown", async ({ page, request }) => {
   test.setTimeout(90_000);
   await giveTheVoiceAModel(request);
   const told = await tellUnasked(request, "眼鏡", "e2e 眼鏡 荷物が届きました");
   await wear(page);
-  await act(page, "long");
-  await act(page, "tap");
-  await expect.poll(() => bright(page)).toContain("新しい話");
-  await act(page, "down");
-  await expect.poll(() => bright(page)).toContain("通知");
+  await pick(page, "通知");
   await act(page, "tap");
   await expect.poll(() => screen(page)).toContain("e2e 眼鏡 荷物が届きました");
   expect(await screen(page)).not.toContain("e2e-work");
 
   voice.next = "e2e 眼鏡 受け取っておいて";
-  await act(page, "tap");
+  await act(page, "long");
   await expect.poll(() => page.evaluate(() => window.fake.microphone)).toBe(true);
   await speak(page, 2500, 1600);
   await expect.poll(async () => (await messages(request)).find((m) => m.text === voice.next)?.conversation).toBe(told.conversation);
+});
+
+test("what is told after the glasses open shows in the inbox", async ({ page, request }) => {
+  test.setTimeout(150_000);
+  await wear(page);
+  await expect.poll(() => screen(page)).toContain("受信箱");
+  const row = async () => (await screen(page)).match(/通知.*/)?.[0] ?? "";
+  const before = await row();
+  await tellUnasked(request, "眼鏡 後から", "e2e 眼鏡 後から届いた知らせ");
+  await expect.poll(row, { timeout: 20_000 }).not.toBe(before);
+  // Read and left, the notices keep telling the inbox what comes after.
+  await pick(page, "通知");
+  await act(page, "tap");
+  await expect.poll(() => screen(page)).toContain("後から届いた知らせ");
+  await act(page, "double");
+  await expect.poll(() => screen(page)).toContain("受信箱");
+  const read = await row();
+  await tellUnasked(request, "眼鏡 さらに後から", "e2e 眼鏡 さらに後から届いた知らせ");
+  await expect.poll(row, { timeout: 20_000 }).not.toBe(read);
+});
+
+test("a yes spoken on the inbox answers no approval, as none is shown", async ({ page, request }) => {
+  test.setTimeout(90_000);
+  await giveTheVoiceAModel(request);
+  await call(request, "ConsoleService", "Send", { text: "e2e 眼鏡 e2e-asks 受信箱で", workgroup: "all", newConversation: true });
+  const pending = async () => (await call<Inbox>(request, "ConsoleService", "GetInbox")).approvals?.find((a) => a.status === "pending")?.id;
+  await expect.poll(pending, { timeout: 20_000 }).toBeTruthy();
+  const id = await pending();
+  await wear(page);
+  await expect.poll(() => screen(page)).toContain("受信箱");
+  voice.next = "はい、受信箱から";
+  await act(page, "long");
+  await expect.poll(() => page.evaluate(() => window.fake.microphone)).toBe(true);
+  await speak(page, 2500, 1600);
+  await expect.poll(async () => (await messages(request)).some((m) => m.text === voice.next)).toBe(true);
+  expect(await pending()).toBe(id);
+  await call(request, "ConsoleService", "AnswerApproval", { id, answer: "APPROVAL_ANSWER_DENY" });
 });
 
 test("a yes spoken to one notice answers nothing that another one asked", async ({ page, request }) => {
@@ -247,17 +435,12 @@ test("a yes spoken to one notice answers nothing that another one asked", async 
   await giveTheVoiceAModel(request);
   const other = await tellUnasked(request, "眼鏡 別件", "e2e 眼鏡 別の知らせ");
   await tellUnasked(request, "e2e-asks 眼鏡", "e2e 眼鏡 実行してよいですか");
-  type Inbox = { approvals?: { id: string; status: string }[] };
   const pending = async () => (await call<Inbox>(request, "ConsoleService", "GetInbox")).approvals?.find((a) => a.status === "pending")?.id;
   const id = await pending();
   expect(id).toBeTruthy();
 
   await wear(page);
-  await act(page, "long");
-  await act(page, "tap");
-  await expect.poll(() => bright(page)).toContain("新しい話");
-  await act(page, "down");
-  await expect.poll(() => bright(page)).toContain("通知");
+  await pick(page, "通知");
   await act(page, "tap");
   await expect.poll(() => screen(page)).toContain("ls");
   await expect
@@ -269,7 +452,7 @@ test("a yes spoken to one notice answers nothing that another one asked", async 
     .toBe(true);
 
   voice.next = "はい、眼鏡の別件";
-  await act(page, "tap");
+  await act(page, "long");
   await expect.poll(() => page.evaluate(() => window.fake.microphone)).toBe(true);
   await speak(page, 2500, 1600);
   await expect.poll(async () => (await messages(request)).find((m) => m.text === voice.next)?.conversation).toBe(other.conversation);
@@ -292,6 +475,8 @@ test("notices unread beyond one page are read in before they are marked read, an
     return route.fulfill({ json: {} });
   });
   await wear(page);
+  await pick(page, "通知");
+  await act(page, "tap");
   await expect.poll(() => asked).toContain("read 300");
   expect(asked.slice(0, asked.indexOf("read 300") + 1)).toEqual(["list 0", "list 300", "read 300"]);
 
@@ -316,6 +501,8 @@ test("the notice being read stays on screen when older pages are put before it",
   });
   await page.route(/\/ReadConversation$/, (route) => route.fulfill({ json: {} }));
   await wear(page);
+  await pick(page, "通知");
+  await act(page, "tap");
   await expect.poll(() => bright(page)).toContain("知らせ300番");
   await act(page, "up");
   await expect.poll(() => bright(page)).toContain("知らせ200番");
