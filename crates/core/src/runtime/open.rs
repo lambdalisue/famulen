@@ -284,14 +284,7 @@ fn open_app_on(config: &Config, store: Store) -> anyhow::Result<App> {
             executors(config, &store)?,
             kept_from_workers(config)?,
         )
-        .with_direct(
-            config
-                .workers_direct
-                .clone()
-                .map(crate::workers::Direct::new),
-        )
-        .with_finishing(config.workers_finishing.clone())
-        .with_direct_by_default(config.workers_direct_by_default),
+        .with_finishing(config.workers_finishing.clone()),
         lookout: lookout.clone(),
         triage: crate::triage::Triage::new(store.clone()),
         journal: Journal::new(store.clone()),

@@ -470,7 +470,7 @@ impl Job {
         let place = direct
 .then(|| match direct::kept_place(&app.store, run.id) {
                 Some(kept) => Ok(kept),
-                None => direct::place(app.workers.direct.as_ref(), run, &app.store, cut_before(app, run)),
+                None => direct::place(&app.workers.direct, run, &app.store, cut_before(app, run)),
             })
             .and_then(|p| {
                 p.inspect_err(|error| tracing::warn!(run = run.id, %error, "work run directly has nowhere to work"))
@@ -592,11 +592,7 @@ impl Job {
         notebook::forget_outside(&app.store, run.id)?;
         let conversation = match &job.place {
             Some(place) => {
-                let direct = app
-                    .workers
-                    .direct
-                    .as_ref()
-                    .context("no work runs directly")?;
+                let direct = &app.workers.direct;
                 app.workers.may_work_in(&place.workspace)?;
                 // A workspace of that name Famulen did not make for this run, or
                 // for the run it goes on from, is neither used nor removed.
@@ -631,12 +627,7 @@ impl Job {
             }
             None if job.direct => {
                 // Why it has nowhere to work, as the owner can mend it.
-                direct::place(
-                    app.workers.direct.as_ref(),
-                    run,
-                    &app.store,
-                    cut_before(app, run),
-                )?;
+                direct::place(&app.workers.direct, run, &app.store, cut_before(app, run))?;
                 anyhow::bail!("work runs directly nowhere now")
             }
             None => {
@@ -681,8 +672,6 @@ impl Job {
             ..Self::again(app, run)
         };
         anyhow::ensure!(job.place.is_some(), "it does not run directly");
-        // Not where the owner no longer lets work run directly.
-        anyhow::ensure!(app.workers.direct.is_some(), "no work runs directly now");
         super::fit(app, &run.order)?;
         let conversation = app
             .store

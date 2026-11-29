@@ -20,30 +20,43 @@ fn order(directory: &Path) -> Order {
 }
 
 #[test]
-fn work_runs_directly_in_the_repository_the_owner_named_and_nowhere_else() {
+fn work_runs_directly_in_the_checkout_of_jj_that_holds_its_directory() {
     let dir = TempDir::new("direct-where");
     let checkout = checkout(&dir);
     let other = dir.path().join("other");
     std::fs::create_dir_all(other.join(".jj/repo")).unwrap();
-    let direct = fenced(checkout.clone());
+    std::fs::create_dir_all(other.join("deep/down")).unwrap();
+    let direct = fenced();
+    let found = |directory: &Path| super::checkout(&direct, &order(directory)).unwrap();
 
-    let (at, inside) = super::checkout(Some(&direct), &order(&checkout.join("api"))).unwrap();
-    assert_eq!((at, inside), (checkout.clone(), PathBuf::from("api")));
+    assert_eq!(
+        found(&checkout.join("api")),
+        (checkout.clone(), PathBuf::from("api"))
+    );
+    assert_eq!(found(&checkout), (checkout.clone(), PathBuf::new()));
+    let other = other.canonicalize().unwrap();
+    assert_eq!(
+        found(&other.join("deep/down")),
+        (other.clone(), PathBuf::from("deep/down"))
+    );
 
-    let refused = |direct: Option<&Direct>, directory: &Path| {
-        super::checkout(direct, &order(directory))
+    let refused = |directory: &Path| {
+        super::checkout(&direct, &order(directory))
             .unwrap_err()
             .to_string()
     };
-    assert!(refused(None, &checkout).contains("no repository is set"));
-    assert!(refused(Some(&direct), &other).contains("only in"));
     let worktree = checkout.join(".claude/worktrees/task-x-run1");
     std::fs::create_dir_all(&worktree).unwrap();
-    assert!(refused(Some(&direct), &worktree).contains("not in another workspace"));
-    let plain = fenced(other.join("nothing"));
-    assert!(refused(Some(&plain), &checkout).contains("no repository"));
-    std::fs::remove_dir_all(other.join(".jj")).unwrap();
-    assert!(refused(Some(&fenced(other.clone())), &other).contains("no checkout of jj"));
+    assert!(refused(&worktree).contains("not in another workspace"));
+    // Another workspace of jj keeps no repository of its own, only where it is.
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir_all(workspace.join(".jj")).unwrap();
+    std::fs::write(workspace.join(".jj/repo"), "../src/.jj/repo").unwrap();
+    assert!(refused(&workspace).contains("not in another workspace"));
+    let plain = dir.path().join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    assert!(refused(&plain).contains("no checkout of jj"));
+    assert!(refused(Path::new("")).contains("no checkout of jj"));
 }
 
 #[test]
@@ -53,7 +66,7 @@ fn a_run_works_in_a_workspace_of_its_own_named_as_delegated_worktrees_are() {
     let runs = super::super::Runs::new(crate::store::Store::open_in_memory().unwrap());
     let run = runs.begin("t", &order(&checkout.join("api"))).unwrap();
     let store = crate::store::Store::open_in_memory().unwrap();
-    let place = super::place(Some(&fenced(checkout.clone())), &run, &store, None).unwrap();
+    let place = super::place(&fenced(), &run, &store, None).unwrap();
     let name = format!("task-ab12cd-run{}", run.id);
     assert_eq!(place.name, name);
     assert_eq!(
@@ -93,7 +106,6 @@ async fn the_workspace_is_made_by_jj_once_from_the_base_and_given_the_checkouts_
         ),
     );
     let direct = Direct {
-        repository: checkout.clone(),
         jj: jj.display().to_string(),
         fenced: true,
     };
@@ -254,8 +266,8 @@ fn a_run_that_begins_again_goes_on_in_the_workspace_the_run_cut_off_before_it_le
         attempt,
         ..first.clone()
     };
-    let direct = fenced(checkout.clone());
-    let name = |run: Run, cut| super::place(Some(&direct), &run, &store, cut).unwrap().name;
+    let direct = fenced();
+    let name = |run: Run, cut| super::place(&direct, &run, &store, cut).unwrap().name;
     assert_eq!(
         name(again(5, 2), Some(3)),
         "task-ab12cd-run3",
@@ -299,7 +311,6 @@ async fn a_workspace_made_from_a_revision_that_holds_nothing_is_refused_and_name
         "case \"$*\" in *\"workspace add\"*) ;; *) exit 0 ;; esac\nfor last; do :; done\nmkdir -p \"$last/.jj\"\n",
     );
     let direct = Direct {
-        repository: checkout.clone(),
         jj: jj.display().to_string(),
         fenced: true,
     };
@@ -333,7 +344,6 @@ async fn a_workspace_jj_failed_to_make_is_taken_away_so_that_the_next_start_make
         ),
     );
     let direct = Direct {
-        repository: checkout.clone(),
         jj: jj.display().to_string(),
         fenced: true,
     };
@@ -356,17 +366,17 @@ async fn a_workspace_jj_failed_to_make_is_taken_away_so_that_the_next_start_make
 
 #[cfg(unix)]
 #[test]
-fn a_directory_yet_to_come_is_told_inside_a_repository_named_through_a_link() {
+fn a_directory_yet_to_come_is_told_inside_a_checkout_reached_through_a_link() {
     let dir = TempDir::new("direct-linked");
     let real = checkout(&dir);
     let link = dir.path().join("linked");
     std::os::unix::fs::symlink(&real, &link).unwrap();
-    let direct = fenced(link.clone());
-    let (at, inside) = super::checkout(Some(&direct), &order(&link.join("crates/new"))).unwrap();
+    let direct = fenced();
+    let (at, inside) = super::checkout(&direct, &order(&link.join("crates/new"))).unwrap();
     assert_eq!((at, inside), (real, PathBuf::from("crates/new")));
     let outside = dir.path().join("elsewhere/new");
-    assert!(super::checkout(Some(&direct), &order(&outside)).is_err());
-    assert!(super::checkout(Some(&direct), &order(&link.join("../x"))).is_err());
+    assert!(super::checkout(&direct, &order(&outside)).is_err());
+    assert!(super::checkout(&direct, &order(&link.join("../x"))).is_err());
 }
 
 #[test]
@@ -375,13 +385,13 @@ fn work_runs_directly_nowhere_the_sandbox_is_not_known_to_keep_it_from_what_it_m
     let checkout = checkout(&dir);
     let unfenced = Direct {
         fenced: false,
-        ..fenced(checkout.clone())
+        ..fenced()
     };
-    let why = super::checkout(Some(&unfenced), &order(&checkout))
+    let why = super::checkout(&unfenced, &order(&checkout))
         .unwrap_err()
         .to_string();
     assert!(why.contains("only on macOS"), "{why}");
-    assert_eq!(Direct::new(&checkout).fenced, cfg!(target_os = "macos"));
+    assert_eq!(Direct::new().fenced, cfg!(target_os = "macos"));
 }
 
 #[cfg(unix)]
@@ -399,7 +409,6 @@ async fn a_workspace_jj_knows_by_the_name_already_is_neither_made_over_nor_forgo
         ),
     );
     let direct = Direct {
-        repository: checkout.clone(),
         jj: jj.display().to_string(),
         fenced: true,
     };

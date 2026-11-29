@@ -105,7 +105,7 @@ pub enum Runner {
     /// files handed to it.
     Agent,
     /// Claude Code, started by Famulen itself to work on code in a workspace
-    /// of its own; tried in the one repository the owner names.
+    /// of its own, in any checkout of jj.
     Direct,
 }
 

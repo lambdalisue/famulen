@@ -15,12 +15,7 @@ pub(super) async fn pin_finishing(app: &App, run: &Run, place: &Place) -> anyhow
         "famulen/{}",
         crate::workers::adroit::token(&run.order.code, run.id)
     );
-    let jj = &app
-        .workers
-        .direct
-        .as_ref()
-        .context("no work runs directly now")?
-        .jj;
+    let jj = &app.workers.direct.jj;
     if let Some(pinned) = pin(&app.workers.finishing, jj, &place.checkout, branch).await? {
         Finishing::new(pinned).save(&app.store, run.id)?;
     }
@@ -54,11 +49,7 @@ pub(in crate::workers) fn own_hands(app: &App, run: &Run) -> anyhow::Result<OwnH
         app: app.clone(),
         run: run.id,
         place: direct::kept_place(&app.store, run.id).context("it has no workspace")?,
-        direct: app
-            .workers
-            .direct
-            .clone()
-            .context("no work runs directly now")?,
+        direct: app.workers.direct.clone(),
         task: run.order.code.clone(),
         title: run.order.title.clone(),
         request: run.order.request.clone(),
@@ -79,7 +70,6 @@ impl Job {
         // Started by a Famulen that went away before it knew.
         if !handed_back(app, run.id).await? {
             anyhow::ensure!(job.place.is_some(), "it does not run directly");
-            anyhow::ensure!(app.workers.direct.is_some(), "no work runs directly now");
             super::super::fit(app, &run.order)?;
             let conversation = app
                 .store

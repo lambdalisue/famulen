@@ -18,17 +18,16 @@ message DelegateTaskRequest {
   // for this work, and then say that they did.
   string request = 2;
   // Leave it empty for work on code unless the owner asked for one of these:
-  // Famulen then picks direct where the owner made that the default, else
-  // adroit.
+  // Famulen then picks direct where it can run, else adroit when the owner
+  // connected Adroit.
   // adroit: a session in the owner's Adroit, for code and for anything the
   // owner may want to watch or steer. Its start is asked of the owner.
   // agent: a session of its own that uses only the tools and files handed to
   // it, and asks the owner nothing unless it is told to wait.
-  // direct: on trial; name it only when the owner asks for it: Claude Code that
-  // Famulen starts itself to work on code, in a jj workspace it makes in the
-  // one repository the owner set; it asks the owner what needs their answer
-  // and waits. It needs a Directory in that repository, and is refused
-  // elsewhere.
+  // direct: Claude Code that Famulen starts itself to work on code, in a jj
+  // workspace it makes in the checkout of jj that holds the Directory; it asks
+  // the owner what needs their answer and waits. It needs a Directory in a
+  // checkout of jj, and is refused elsewhere.
   string runner = 3;
   // high, normal or low. What is high runs first, then what is due sooner,
   // then the oldest.

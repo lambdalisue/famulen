@@ -1,7 +1,7 @@
 //! Work on code run directly: Claude Code started by Famulen itself, under an
-//! executor, in a jj workspace Famulen makes for the run, in the one
-//! repository the owner named. What needs the owner waits for their answer
-//! instead of being refused.
+//! executor, in a jj workspace Famulen makes for the run in the checkout
+//! that holds the directory of the task. What needs the owner waits for their
+//! answer instead of being refused.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -20,11 +20,9 @@ use crate::app::App;
 use crate::approvals::Answer;
 use crate::store::Store;
 
-/// Where work may run directly, as the owner set it.
+/// How work runs directly on this machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Direct {
-    /// The one repository: the checkout jj keeps it in.
-    pub repository: PathBuf,
     /// The jj that makes the workspaces.
     pub jj: String,
     /// Whether the sandbox here keeps an agent from writing what it must
@@ -32,10 +30,15 @@ pub struct Direct {
     pub fenced: bool,
 }
 
+impl Default for Direct {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Direct {
-    pub fn new(repository: impl Into<PathBuf>) -> Self {
+    pub fn new() -> Self {
         Self {
-            repository: repository.into(),
             jj: "jj".into(),
             fenced: cfg!(target_os = "macos"),
         }
@@ -66,29 +69,19 @@ pub(super) struct Place {
 
 /// The checkout an order runs in, and its directory inside it; or why it does
 /// not run directly there.
-pub(super) fn checkout(
-    direct: Option<&Direct>,
-    order: &Order,
-) -> anyhow::Result<(PathBuf, PathBuf)> {
-    let direct = direct.context(
-        "no repository is set for work run directly ([workers] direct, FAMULEN_WORKERS_DIRECT)",
-    )?;
+pub(super) fn checkout(direct: &Direct, order: &Order) -> anyhow::Result<(PathBuf, PathBuf)> {
     anyhow::ensure!(
         direct.fenced,
         "work runs directly only on macOS for now, where its sandbox was seen to keep it from what it must not write"
     );
-    let repository = direct
-        .repository
-        .canonicalize()
-        .with_context(|| format!("no repository at {}", direct.repository.display()))?;
-    anyhow::ensure!(
-        repository.join(".jj/repo").is_dir(),
-        "{} is no checkout of jj",
-        repository.display()
-    );
     // It need not be in the owner's own working copy: it is looked for in
     // the workspace, made from the revision the work begins from.
     let given = Path::new(&order.directory);
+    anyhow::ensure!(
+        given.is_absolute(),
+        "{} is in no checkout of jj: a directory is named whole",
+        order.directory
+    );
     let directory = real_as_far_as_there(given);
     anyhow::ensure!(
         !directory
@@ -97,13 +90,18 @@ pub(super) fn checkout(
         "{} is not a plain path",
         order.directory
     );
-    let inside = directory.strip_prefix(&repository).with_context(|| {
-        format!(
-            "work runs directly only in {}, not in {}",
-            repository.display(),
-            directory.display()
-        )
-    })?;
+    let root = directory
+        .ancestors()
+        .find(|d| d.join(".jj").is_dir())
+        .with_context(|| format!("{} is in no checkout of jj", directory.display()))?;
+    anyhow::ensure!(
+        root.join(".jj/repo").is_dir(),
+        "work runs directly in the checkout that keeps the repository, not in another workspace like {}",
+        root.display()
+    );
+    let inside = directory
+        .strip_prefix(root)
+        .expect("an ancestor is a prefix");
     let below_worktrees = inside
         .components()
         .take(WORKTREES.len())
@@ -112,9 +110,9 @@ pub(super) fn checkout(
     anyhow::ensure!(
         !below_worktrees,
         "work runs directly in the checkout {}, not in another workspace",
-        repository.display()
+        root.display()
     );
-    Ok((repository, inside.to_owned()))
+    Ok((root.to_owned(), inside.to_owned()))
 }
 
 /// `path` with what is there of it read as it really is, and the rest as
@@ -141,7 +139,7 @@ pub(super) fn real_as_far_as_there(path: &Path) -> PathBuf {
 /// run that begins again where the run before it, `cut`, was cut off goes on
 /// in that one's workspace, with what it left there.
 pub(super) fn place(
-    direct: Option<&Direct>,
+    direct: &Direct,
     run: &Run,
     store: &Store,
     cut: Option<i64>,
@@ -755,10 +753,10 @@ pub async fn answer_direct(
 
 /// Where work may run directly, as tests have it whatever the system.
 #[cfg(test)]
-pub(super) fn fenced(repository: impl Into<PathBuf>) -> Direct {
+pub(super) fn fenced() -> Direct {
     Direct {
         fenced: true,
-        ..Direct::new(repository)
+        ..Direct::new()
     }
 }
 

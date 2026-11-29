@@ -41,10 +41,6 @@ pub const API_HOSTS_ENV: &str = "FAMULEN_API_HOSTS";
 /// own, as `PATH` lists places.
 pub const WORKERS_SEALED_ENV: &str = "FAMULEN_WORKERS_SEALED";
 
-/// The one repository where delegated work on code may run in an agent
-/// Famulen starts itself rather than in Adroit.
-pub const WORKERS_DIRECT_ENV: &str = "FAMULEN_WORKERS_DIRECT";
-
 /// Where the owner keeps a clone of the notebook, unless they say otherwise.
 const CLONES: &[&str] = &["~/notebook"];
 
@@ -72,10 +68,6 @@ pub struct Config {
     /// The places no agent doing a delegated task may reach, beside Famulen's
     /// own.
     pub workers_sealed: Vec<PathBuf>,
-    /// The one repository work may run directly in; none runs so without it.
-    pub workers_direct: Option<PathBuf>,
-    /// Whether work Famulen can finish is run directly when no runner is named.
-    pub workers_direct_by_default: bool,
     /// How work run directly may be finished, for each repository named.
     pub workers_finishing: Vec<Rule>,
     /// Where the owner opens the console, if set.
@@ -109,9 +101,6 @@ struct File {
 #[serde(deny_unknown_fields)]
 struct Workers {
     sealed: Option<Vec<PathBuf>>,
-    direct: Option<PathBuf>,
-    #[serde(default)]
-    direct_by_default: bool,
     #[serde(default)]
     finishing: Vec<Rule>,
 }
@@ -245,22 +234,6 @@ impl Config {
                 place.display()
             );
         }
-        let workers_direct = match env(WORKERS_DIRECT_ENV) {
-            Some(place) => Some((PathBuf::from(place.trim()), WORKERS_DIRECT_ENV)),
-            None => file.workers.direct.map(|p| (p, "[workers] direct")),
-        };
-        let workers_direct = match workers_direct {
-            Some((place, named)) => {
-                let place = below_home(place)?;
-                anyhow::ensure!(
-                    place.is_absolute(),
-                    "{named} names a repository whole, not {}",
-                    place.display()
-                );
-                Some(place)
-            }
-            None => None,
-        };
         let mut workers_finishing = file.workers.finishing;
         for rule in &mut workers_finishing {
             rule.repository = below_home(std::mem::take(&mut rule.repository))?;
@@ -312,8 +285,6 @@ impl Config {
             claude,
             api,
             workers_sealed,
-            workers_direct,
-            workers_direct_by_default: file.workers.direct_by_default,
             workers_finishing,
             console_url: env(CONSOLE_URL_ENV)
                 .or(file.console_url)
@@ -499,36 +470,22 @@ mod tests {
     }
 
     #[test]
-    fn work_runs_directly_only_in_the_one_repository_named_and_nowhere_unless_named() {
-        assert_eq!(load(None, &[]).unwrap().workers_direct, None);
-        let named = |file, env: &[(&str, &str)]| load(file, env).unwrap().workers_direct;
-        assert_eq!(
-            named(Some("[workers]\ndirect = \"/src/a\"\n"), &[]),
-            Some(PathBuf::from("/src/a"))
-        );
-        assert_eq!(
-            named(
-                Some("[workers]\ndirect = \"/src/a\"\n"),
-                &[(WORKERS_DIRECT_ENV, "~/src/b"), ("HOME", "/home/me")]
-            ),
-            Some(PathBuf::from("/home/me/src/b"))
-        );
-        let error = load(None, &[(WORKERS_DIRECT_ENV, "src")]).unwrap_err();
-        assert!(error.to_string().contains(WORKERS_DIRECT_ENV), "{error}");
+    fn no_repository_is_named_for_work_run_directly_any_more() {
+        for gone in ["direct = \"/src/a\"", "direct_by_default = true"] {
+            let error = load(Some(&format!("[workers]\n{gone}\n")), &[]).unwrap_err();
+            assert!(format!("{error:#}").contains("direct"), "{error:#}");
+        }
     }
 
     #[test]
-    fn famulen_finishes_nothing_and_changes_no_default_unless_told() {
+    fn famulen_finishes_nothing_unless_told() {
         let bare = load(None, &[]).unwrap();
-        assert!(bare.workers_finishing.is_empty() && !bare.workers_direct_by_default);
+        assert!(bare.workers_finishing.is_empty());
         let told = load(
-            Some(
-                "[workers]\ndirect_by_default = true\n[[workers.finishing]]\nrepository = \"/src/a\"\n",
-            ),
+            Some("[[workers.finishing]]\nrepository = \"/src/a\"\n"),
             &[],
         )
         .unwrap();
-        assert!(told.workers_direct_by_default);
         let rule = &told.workers_finishing[0];
         assert!(!rule.merge && rule.deploy.is_none());
         let error = load(Some("[[workers.finishing]]\nrepository = \"a\"\n"), &[]).unwrap_err();
