@@ -221,13 +221,14 @@ async fn whoever_has_another_key_is_told_and_does_nothing() {
     use std::io::{BufRead as _, Write as _};
     let mut stream =
         std::os::unix::net::UnixStream::connect(executor.dir().join("socket")).unwrap();
-    for line in [
+    // At once: it hangs up on the proof, and nothing can be written to it after.
+    let asked = [
         r#"{"op":"hello","from":1,"to":1,"nonce":"a"}"#,
         r#"{"op":"prove","proof":"00"}"#,
         r#"{"op":"stop","grace_ms":0}"#,
-    ] {
-        writeln!(stream, "{line}").unwrap();
-    }
+    ]
+    .join("\n");
+    writeln!(stream, "{asked}").unwrap();
     let told: Vec<_> = std::io::BufReader::new(stream)
         .lines()
         .map_while(Result::ok)
