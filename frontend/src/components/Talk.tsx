@@ -6,6 +6,7 @@ import { dateTimeText, shortTime } from "~/lib/dates";
 import * as icons from "~/lib/icons";
 import { shortTokens } from "~/lib/models";
 import { offsetIn, pointOut } from "~/lib/scroll";
+import { createStill } from "~/lib/still";
 import { type createTalk, go, NOTICES, SOURCES, titleOf } from "~/lib/talks";
 
 /** What stands over what is said: which conversation it is, the way back to the others, and the way to another. */
@@ -91,6 +92,7 @@ export default function Talk(props: {
   let list: HTMLDivElement | undefined;
   let said: HTMLDivElement | undefined;
   let follows = true;
+  const waited = createStill();
   const [marked, setMarked] = createSignal<bigint>();
   // Where what is new begins stays marked for as long as it is open.
   createEffect(
@@ -108,6 +110,8 @@ export default function Talk(props: {
     const seen = list;
     const sized = new ResizeObserver(() => {
       if (follows) seen.scrollTop = seen.scrollHeight;
+      else waited.hold(seen);
+      waited.mark(seen);
     });
     sized.observe(seen);
     sized.observe(said);
@@ -157,6 +161,7 @@ export default function Talk(props: {
         if (height - top - room < 40) follows = true;
         else if (top < was.top && height === was.height && room === was.room) follows = false;
         was = { top, height, room };
+        waited.mark(e.currentTarget);
       }}
     >
       <div class="said" ref={said}>

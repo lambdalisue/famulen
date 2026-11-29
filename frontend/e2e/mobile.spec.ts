@@ -1,4 +1,4 @@
-import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
+import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
 import { call, detail, expectView, holdBack, letOn, record, row, sayImage, visit, whollyOnScreen } from "./support";
 
 function tabbar(page: Page) {
@@ -372,38 +372,63 @@ async function reject(page: Page) {
   await expect(card).toHaveCount(0);
 }
 
-test("the conversation is read past a long call that waits, whose answers stay within reach", async ({ page, request }) => {
+test("a long call that waits is read as part of the conversation, in one scroll with it", async ({ page, request }) => {
+  const root = await call<{ id: string }>(request, "ConsoleService", "PostMessage", { text: "確認のスレッド元" });
+  await call(request, "ConsoleService", "PostMessage", { text: "確認のスレッド返信", replyTo: root.id });
   const { list } = await readBack(page, request, "確認の上を読む");
-  await call(request, "ConsoleService", "Send", { text: "e2e-long-bash", workgroup: "all" });
+  const asked = await call<{ id: string }>(request, "ConsoleService", "Send", { text: "e2e-long-bash", workgroup: "all", newConversation: true });
   const card = page.getByTestId("approval");
   await card.getByRole("button", { name: "すべて読む" }).click();
   await settled(page);
   await page.screenshot({ path: test.info().outputPath("phone-long-approval.png") });
-  const waiting = page.locator("#approvals");
-  const edges = async (of: typeof list) => {
-    const box = await of.boundingBox();
-    return { top: box?.y ?? Number.NaN, bottom: (box?.y ?? Number.NaN) + (box?.height ?? Number.NaN), height: box?.height ?? Number.NaN };
-  };
+  await expect(list.getByTestId("approval"), "what waits is part of the conversation").toHaveCount(1);
 
-  const said = await edges(list);
-  const asked = await edges(waiting);
-  expect(said.height, "the conversation keeps more of the screen than what waits").toBeGreaterThan(asked.height);
-  expect(said.bottom, "nothing lies over the conversation").toBeLessThanOrEqual(asked.top + 1);
-
-  for (const at of [0, 0.5, 1]) {
-    await waiting.evaluate((el, at) => (el.scrollTop = (el.scrollHeight - el.clientHeight) * at), at);
+  const answers = async (when: string) => {
     for (const name of ["承認", "却下"]) {
-      await expect(card.getByRole("button", { name, exact: true }), `${name} at ${at}`).toBeInViewport({ ratio: 1 });
+      await expect(card.getByRole("button", { name, exact: true }), `${name} ${when}`).toBeInViewport({ ratio: 1 });
     }
-  }
-  const whole = await edges(card.getByText("元のデータ"));
-  expect(whole.bottom, "the end of the call is read above the answers").toBeLessThanOrEqual((await edges(card.getByRole("button", { name: "却下" }))).top);
+  };
+  await list.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  await answers("at the end");
+  const end = await card.getByText("元のデータ").boundingBox();
+  const refusal = await card.getByRole("button", { name: "却下" }).boundingBox();
+  expect((end?.y ?? Number.NaN) + (end?.height ?? Number.NaN), "the end of the call is read above the answers").toBeLessThanOrEqual(refusal?.y ?? Number.NaN);
+
+  await card.evaluate((el) => el.scrollIntoView({ block: "start" }));
+  await settled(page);
+  await answers("while the head of the call is read");
+  await page.screenshot({ path: test.info().outputPath("phone-long-approval-head.png") });
+  const stays = async (within: Locator, text: string, replyTo?: string) => {
+    await settled(page);
+    const head = async () => Math.round((await within.getByTestId("approval").boundingBox())?.y ?? Number.NaN);
+    const before = await head();
+    await call(request, "ConsoleService", "PostMessage", { text: `${text}\n\n長い話。`, replyTo });
+    await expect(within.getByTestId("message").filter({ hasText: text })).toHaveCount(1);
+    await settled(page);
+    expect(await head(), "what is newly said does not move what waits while it is read").toBe(before);
+  };
+  await stays(list, "確認を読むあいだの知らせ");
 
   const first = page.getByTestId("message").filter({ hasText: "確認の上を読む 0" });
   await first.evaluate((el) => el.scrollIntoView({ block: "start" }));
   await expect(first).toBeInViewport();
-  await list.evaluate((el) => (el.scrollTop = el.scrollHeight));
-  await expect.poll(async () => (await edges(list.getByTestId("message").last())).bottom).toBeLessThanOrEqual((await edges(waiting)).top + 1);
+  await expect(card, "scrolled past, what waits goes with what was said").not.toBeInViewport();
+
+  await list.getByRole("button", { name: "返信 1 件" }).last().tap();
+  const thread = page.getByRole("region", { name: "スレッド" });
+  await expect(thread.getByTestId("approval"), "a thread laid over the conversation has it too").toHaveCount(1);
+  await answers("in a thread");
+  await thread.getByTestId("approval").evaluate((el) => el.scrollIntoView({ block: "start" }));
+  await stays(thread, "確認を読むあいだの返信", root.id);
+  await thread.getByRole("button", { name: "スレッドを閉じる" }).tap();
+  await expect(list.getByTestId("approval")).toHaveCount(1);
+
+  await page.getByRole("button", { name: /^話の一覧へ/ }).click();
+  await talkList(page).getByRole("listitem").filter({ hasText: "e2e-long-bash" }).first().getByRole("button").first().click();
+  await expect(talkSaid(page).getByTestId("approval")).toHaveCount(1);
+  await answers("in its own talk");
+  await talkSaid(page).getByTestId("approval").evaluate((el) => el.scrollIntoView({ block: "start" }));
+  await stays(talkSaid(page), "確認を読むあいだの話の返信", asked.id);
   await reject(page);
 });
 
@@ -427,7 +452,10 @@ test("the conversation stays where it is read, whatever comes, and follows again
   await call(request, "ConsoleService", "Send", { text: "e2e-bash", workgroup: "all" });
   await expect(page.getByTestId("approval")).toBeVisible();
   await still("a request");
-  await reject(page);
+  // Answered from elsewhere: its buttons are at the end, away from what is read.
+  const waits = await call<{ approvals: { id: string; status: string }[] }>(request, "ConsoleService", "GetInbox");
+  await call(request, "ConsoleService", "AnswerApproval", { id: waits.approvals.find((a) => a.status === "pending")?.id, answer: "APPROVAL_ANSWER_DENY" });
+  await expect(page.getByTestId("approval")).toHaveCount(0);
   await still("a request that went");
 
   const long = page.getByTestId("message").filter({ hasText: "読み返す 5" });

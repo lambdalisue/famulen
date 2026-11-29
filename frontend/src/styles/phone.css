@@ -128,9 +128,14 @@
   .msg.aide { width: 100%; }
   .msg.aide .meta { align-self: stretch; }
   .msg.aide .meta .reply { margin-left: auto; }
-  body.chat-open .chat #approvals { display: flex; flex: 0 1000 auto; min-height: 0; max-height: 35%; scroll-padding-bottom: 64px; }
-  /* The box keeps its padding below what sticks, so what sticks goes down over it. */
-  body.chat-open .chat #approvals .asked-in > .row { position: sticky; bottom: -10px; z-index: 1; margin: 0 -14px -14px; padding: 10px 14px; background: var(--aide); border-top: 1px solid var(--aide-line); border-radius: 0 0 var(--r-lg) var(--r-lg); }
+  body.chat-open .chat #approvals:has(> :not([hidden])) { display: flex; }
+  body.chat-open .chat .asked-home > #approvals { flex: 0 1000 auto; min-height: 0; max-height: 35%; scroll-padding-bottom: 64px; }
+  /* Where something new is said, it is added past what waits. */
+  .said > #approvals { order: 1; max-height: none; overflow: visible; padding: 0; }
+  .messages { --below: var(--s4); }
+  .thread-said { --below: var(--s3); overflow-anchor: none; }
+  /* What scrolls keeps its padding below what sticks, so what sticks goes down over it. */
+  body.chat-open .chat #approvals .asked-in > .row { position: sticky; bottom: calc(-1 * var(--below, 10px)); z-index: 1; margin: 0 -14px -14px; padding: 10px 14px; background: var(--aide); border-top: 1px solid var(--aide-line); border-radius: 0 0 var(--r-lg) var(--r-lg); }
   /* What is said gives way first, then the box scrolls inside, so that it ends over the keyboard. */
   body.chat-open .chat .composer { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
   body.chat-open .composer > * { flex: none; }
@@ -152,7 +157,7 @@
   body.chat-open:not(.chat-moving) .main { visibility: hidden; }
   .chat :is(.messages, .thread-said, .talk-new, #approvals, .composer, .composer textarea, .drafts) { overscroll-behavior-y: contain; }
   /* What was opened from the list is swiped away to the right, the list coming in beneath it. */
-  .chat.swiping > :is(.talk-head, .talk-said, .talk-new, .talk, #approvals, .arrival) { position: relative; z-index: 1; background: var(--card); box-shadow: -8px 0 16px -8px rgb(0 0 0 / .25); }
+  .chat.swiping > :is(.talk-head, .talk-said, .talk-new, .talk, .arrival), .chat.swiping > .asked-home > #approvals { position: relative; z-index: 1; background: var(--card); box-shadow: -8px 0 16px -8px rgb(0 0 0 / .25); }
   .chat.swiping > .talk-list { position: absolute; left: 0; right: 0; top: var(--beneath-top, 0); height: var(--beneath-height, auto); z-index: 0; }
 
   .m-float { display: flex; position: fixed; left: 0; right: 0; z-index: 20; bottom: calc(56px + var(--composer, 120px) + env(safe-area-inset-bottom)); margin: 0 !important; padding: 6px 12px; gap: var(--s3); justify-content: space-between; align-items: center; background: var(--card); border-top: 1px solid var(--line); }
