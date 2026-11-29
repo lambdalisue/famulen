@@ -147,6 +147,11 @@ async fn work_run_directly_waits_for_the_owner_in_a_workspace_of_its_own_and_end
         "{}",
         read(&dir, "args")
     );
+    assert_eq!(
+        crate::workers::agent::ran_on(&app, run.id).unwrap(),
+        crate::agents::Agent::Claude,
+        "kept with the run, whatever the worker is assigned later"
+    );
     // Asked as any call is, and nothing is told it meanwhile.
     let asked = direct_question(&app, &run).expect("a question");
     assert!(asked.ticket > 0, "{asked:?}");

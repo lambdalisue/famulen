@@ -24,14 +24,24 @@ fn reading_only(mut fence: Fence, workspace: &Path) -> Fence {
 }
 
 /// How the review is started: nothing of the repository is to be written.
-fn review_work(app: &App, place: &Place, message: String) -> anyhow::Result<(Work, ModelSpec)> {
-    let (bin, model, effort, spec) = model(app)?;
+fn review_work(
+    app: &App,
+    place: &Place,
+    message: String,
+) -> anyhow::Result<(Work, Agent, ModelSpec)> {
+    let Worker {
+        agent,
+        program,
+        model,
+        effort,
+        spec,
+    } = worker(app)?;
     let fence = reading_only(
         direct::fence(&app.workers.kept, &app.workers.dir, place),
         &place.workspace,
     );
     let work = Work {
-        program: Some(bin),
+        program: Some(program),
         model,
         effort,
         instructions: REVIEW_PROMPT.to_owned(),
@@ -45,7 +55,7 @@ fn review_work(app: &App, place: &Place, message: String) -> anyhow::Result<(Wor
         parts: false,
         conversation: None,
     };
-    Ok((work, spec))
+    Ok((work, agent, spec))
 }
 
 /// Review the work of `run`: the last message of the reviewer. One under way
@@ -56,8 +66,8 @@ pub(in crate::workers) async fn review(
     place: &Place,
     message: String,
 ) -> anyhow::Result<String> {
-    let (work, spec) = review_work(app, place, message)?;
-    let launch = AGENT.adapter().launch(&work, None)?;
+    let (work, agent, spec) = review_work(app, place, message)?;
+    let launch = agent.adapter().launch(&work, None)?;
     forget_review(app, run).await?;
     let start = Start {
         program: launch.program,
@@ -82,7 +92,7 @@ pub(in crate::workers) async fn review(
         Some(&place.workspace),
         &app.workers.kept,
     );
-    let ended = read(app, run, &spec, &executor, &bounds).await;
+    let ended = read(app, run, agent, &spec, &executor, &bounds).await;
     forget_review(app, run).await.ok();
     ended
 }
@@ -90,11 +100,12 @@ pub(in crate::workers) async fn review(
 async fn read(
     app: &App,
     run: i64,
+    agent: Agent,
     spec: &ModelSpec,
     executor: &Executor,
     bounds: &Bounds,
 ) -> anyhow::Result<String> {
-    let adapter = AGENT.adapter();
+    let adapter = agent.adapter();
     let mut codec = adapter.codec();
     let mut records = executor.attach(0);
     let mut used = Usage {

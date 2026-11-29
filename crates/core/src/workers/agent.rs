@@ -32,7 +32,7 @@ use crate::approvals::withdraw_apart;
 use crate::disclosure;
 use crate::gateway::NEEDS_OWNER;
 use crate::hub::{Hub, SERVER_NAME, failed};
-use crate::models::{ModelSpec, Role, Usage};
+use crate::models::{Cli, ModelSpec, Role, Usage};
 use crate::permissions::{DELEGATE_INSTEAD, Decision, LAUNCHERS, Pass, job_actor, split_tool};
 
 /// Why a worker holding the notebook is asked about what goes out.
@@ -76,9 +76,6 @@ const GO_ON: &str = "go-on:";
 const ANSWERED: &str = "answered:";
 /// The tool an agent asks its user with.
 const ASKS_USER: &str = "AskUserQuestion";
-
-/// What a worker is run by.
-const AGENT: Agent = Agent::Claude;
 
 /// What an agent must be able to do to be a worker: be asked of every call,
 /// and kept in its shell from what is sealed.
@@ -183,9 +180,16 @@ fn way_in(name: &str) -> bool {
         || ["SSH_AUTH_SOCK", "SSH_ASKPASS", "GIT_ASKPASS"].contains(&name)
 }
 
-/// The model a worker runs on, as its role is assigned.
-fn model(app: &App) -> anyhow::Result<(String, Option<String>, Option<String>, ModelSpec)> {
-    let effective = app.settings.effective()?;
+/// What a worker runs on, as its role is assigned.
+struct Worker {
+    agent: Agent,
+    program: String,
+    model: Option<String>,
+    effort: Option<String>,
+    spec: ModelSpec,
+}
+
+fn worker(app: &App) -> anyhow::Result<Worker> {
     let assigned = app
         .models
         .assignment(Role::Worker)?
@@ -194,14 +198,33 @@ fn model(app: &App) -> anyhow::Result<(String, Option<String>, Option<String>, M
         .models
         .model(&assigned.model)?
         .with_context(|| format!("model {} is gone", assigned.model))?;
-    let bin = m
-        .spec
-        .endpoint
-        .clone()
-        .filter(|e| !e.is_empty())
-        .unwrap_or(effective.claude.bin);
-    let model = Some(m.spec.model.clone()).filter(|m| !m.is_empty());
-    Ok((bin, model, assigned.effort, m.spec))
+    let agent = Agent::of(m.spec.cli)
+        .with_context(|| format!("no agent of {} is spoken to", m.spec.cli.label()))?;
+    let program = match m.spec.endpoint.clone().filter(|e| !e.is_empty()) {
+        Some(program) => program,
+        None if m.spec.cli == Cli::Claude => app.settings.effective()?.claude.bin,
+        None => m.spec.cli.executable().to_owned(),
+    };
+    Ok(Worker {
+        agent,
+        program,
+        model: Some(m.spec.model.clone()).filter(|m| !m.is_empty()),
+        effort: assigned.effort,
+        spec: m.spec,
+    })
+}
+
+fn agent_key(run: i64) -> String {
+    format!("worker.agent.{run}")
+}
+
+/// The agent `run` was started on, whatever the worker is assigned by now.
+pub(in crate::workers) fn ran_on(app: &App, run: i64) -> anyhow::Result<Agent> {
+    match app.store.state(agent_key(run))? {
+        Some(agent) => Ok(serde_json::from_str(&agent)?),
+        // Kept only since there was more than one to start on.
+        None => Ok(Agent::Claude),
+    }
 }
 
 /// What a worker's shell is kept from: what is kept from every worker, and
@@ -351,6 +374,7 @@ pub(super) async fn clear(app: &App, run: i64) -> anyhow::Result<()> {
     };
     for key in [
         counted_key(run),
+        agent_key(run),
         direct::conversation_key(run),
         direct::resumed_key(run),
         direct::went_on_key(run),
@@ -367,7 +391,7 @@ pub(super) async fn tell(app: &App, run: i64, text: &str) -> anyhow::Result<()> 
         matches!(executor.standing().await?, Standing::Working),
         "the agent is not at work"
     );
-    let line = AGENT.adapter().codec().send(text, When::Now)?;
+    let line = ran_on(app, run)?.adapter().codec().send(text, When::Now)?;
     let now = chrono::Utc::now();
     let key = format!("tell:{}", now.timestamp_nanos_opt().unwrap_or_default());
     executor.write(&key, &line).await?;
@@ -381,14 +405,15 @@ pub(super) async fn tell(app: &App, run: i64, text: &str) -> anyhow::Result<()> 
 pub(super) async fn stop_direct(app: &App, run: i64, ended: bool) -> anyhow::Result<()> {
     let executor = executor(app, run);
     let told_at = chrono::Utc::now().timestamp_millis();
+    let agent = ran_on(app, run)?;
     if !ended
-        && let Ok(line) = AGENT.adapter().codec().interrupt()
+        && let Ok(line) = agent.adapter().codec().interrupt()
         && executor.write("interrupt", &line).await.is_ok()
     {
         // What it did before is read through first, however long that takes;
         // the while it is given counts from when all of it is read.
         let mut records = executor.attach(0);
-        let mut codec = AGENT.adapter().codec();
+        let mut codec = agent.adapter().codec();
         let mut since: Option<Instant> = None;
         loop {
             let left = match since {
@@ -678,7 +703,7 @@ impl Job {
             .state(direct::conversation_key(run.id))?
             .context("its conversation was not kept")?;
         anyhow::ensure!(
-            AGENT.adapter().find(&conversation),
+            ran_on(app, run.id)?.adapter().find(&conversation),
             "its conversation {conversation} is not kept by the agent"
         );
         let resumed: u32 = app
@@ -714,12 +739,25 @@ impl Job {
         limit: Duration,
     ) -> anyhow::Result<()> {
         let app = &self.app;
-        let (bin, model, effort, spec) = model(app)?;
+        let Worker {
+            agent,
+            program,
+            model,
+            effort,
+            spec,
+        } = worker(app)?;
+        if resume.is_some() {
+            let was = ran_on(app, self.run)?;
+            anyhow::ensure!(
+                agent == was,
+                "its conversation is kept by {was:?}, and the worker runs on {agent:?} now"
+            );
+        }
         let work = Work {
             conversation,
-            ..self.as_work(message.to_owned(), Some(bin), model, effort)
+            ..self.as_work(message.to_owned(), Some(program), model, effort)
         };
-        let launch = AGENT.adapter().launch(&work, resume)?;
+        let launch = agent.adapter().launch(&work, resume)?;
         let start = Start {
             program: launch.program,
             args: launch.args,
@@ -733,11 +771,13 @@ impl Job {
             limit,
             limit_bytes: BYTES_LIMIT,
             meta: serde_json::to_value(Meta {
-                agent: AGENT,
+                agent,
                 model: spec.clone(),
             })?,
         };
         app.store.clear_state(counted_key(self.run))?;
+        app.store
+            .set_state(agent_key(self.run), serde_json::to_string(&agent)?)?;
         app.workers
             .executors
             .start(self.run.to_string(), start)
