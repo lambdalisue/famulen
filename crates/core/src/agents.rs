@@ -17,6 +17,8 @@ use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::models::Cli;
+
 /// Something an agent may be able to do. What it cannot is not made up for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -151,6 +153,14 @@ pub enum Agent {
 }
 
 impl Agent {
+    /// The agent a model of `cli` runs on, where there is an adapter for it.
+    pub fn of(cli: Cli) -> Option<Self> {
+        match cli {
+            Cli::Claude => Some(Agent::Claude),
+            Cli::Codex => None,
+        }
+    }
+
     pub fn adapter(self) -> &'static dyn Adapter {
         match self {
             Agent::Claude => &claude::Claude,
@@ -390,6 +400,12 @@ pub enum Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_cli_is_spoken_to_through_its_own_adapter_and_one_without_is_none() {
+        assert_eq!(Agent::of(Cli::Claude), Some(Agent::Claude));
+        assert_eq!(Agent::of(Cli::Codex), None);
+    }
 
     #[test]
     fn work_that_needs_what_an_agent_cannot_do_is_refused() {

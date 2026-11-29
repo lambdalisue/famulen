@@ -1,6 +1,8 @@
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::agents::Agent;
+
 /// How a registered model is called.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -187,8 +189,16 @@ pub fn check_assignment(role: Role, spec: &ModelSpec) -> Result<()> {
             role.label(),
         );
     }
-    // Their tool calls are judged over Claude Code's own protocol.
-    if matches!(role, Role::Secretary | Role::Worker) && spec.cli != Cli::Claude {
+    if role == Role::Worker && Agent::of(spec.cli).is_none() {
+        bail!(
+            "{} runs on {}; {} works only through an agent Famulen speaks to",
+            spec.name,
+            spec.cli.label(),
+            role.label(),
+        );
+    }
+    // Its tool calls are judged over Claude Code's own protocol.
+    if role == Role::Secretary && spec.cli != Cli::Claude {
         bail!(
             "{} runs on {}; {} works only through {}",
             spec.name,
@@ -277,6 +287,27 @@ mod tests {
                     && role.allowed_kinds().contains(&ModelKind::AgentCli),
                 "{role:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_worker_takes_an_agent_cli_famulen_has_an_adapter_for() {
+        for cli in [Cli::Claude, Cli::Codex] {
+            let model = ModelSpec {
+                cli,
+                ..spec(ModelKind::AgentCli)
+            };
+            let checked = check_assignment(Role::Worker, &model);
+            assert_eq!(checked.is_ok(), Agent::of(cli).is_some(), "{cli:?}");
+            if let Err(error) = checked {
+                assert_eq!(
+                    error.to_string(),
+                    format!(
+                        "test model runs on {}; 手代 works only through an agent Famulen speaks to",
+                        cli.label()
+                    )
+                );
+            }
         }
     }
 
