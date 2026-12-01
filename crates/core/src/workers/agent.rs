@@ -1240,6 +1240,9 @@ impl Job {
     /// `turn`, whichever process it was of and however often it is read.
     fn went_wrong(&self, turn: &str, text: &str) -> Result<Duration, Finish> {
         let fault = direct::fault(text);
+        if fault == Fault::Login {
+            self.logged_out();
+        }
         let name = format!("{fault:?}");
         if let Some((wait, most)) = direct::waits(fault) {
             let key = direct::went_on_key(self.run);
@@ -1264,6 +1267,31 @@ impl Job {
         };
         let text: String = text.chars().take(RESULT_CHARS).collect();
         Err(Finish::Failed(format!("{why}: {text}")))
+    }
+
+    /// A turn went through: when the run is on Claude Code, it is logged in,
+    /// however that was done.
+    fn logged_in(&self) {
+        if !matches!(ran_on(&self.app, self.run), Ok(Agent::Claude)) {
+            return;
+        }
+        if let Err(error) = self.app.claude_login.found() {
+            tracing::warn!(%error, "could not tell that Claude Code is logged in again");
+        }
+    }
+
+    /// Tell that Claude Code is logged out, when the run is on it; another
+    /// agent's login is not Famulen's to log in again.
+    fn logged_out(&self) {
+        if !matches!(ran_on(&self.app, self.run), Ok(Agent::Claude)) {
+            return;
+        }
+        let login = self.app.claude_login.clone();
+        tokio::spawn(async move {
+            if let Err(error) = login.lost().await {
+                tracing::warn!(%error, "could not tell that Claude Code is logged out");
+            }
+        });
     }
 
     /// Why it cannot be seen at the moment.
@@ -1829,6 +1857,11 @@ async fn follow(job: &Arc<Job>) -> Finish {
                                     Ok(_) => {}
                                     Err(error) => return Finish::Failed(format!("{error:#}")),
                                 }
+                            }
+                            if ok {
+                                job.logged_in();
+                            } else if direct::fault(&text) == Fault::Login {
+                                job.logged_out();
                             }
                             let text = text.chars().take(RESULT_CHARS).collect();
                             return if ok {

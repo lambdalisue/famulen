@@ -154,6 +154,29 @@ impl Api {
 }
 
 impl Api {
+    /// How Claude Code is logged in. Claude Code that cannot be asked is
+    /// shown so; the rest of the page does not wait on it.
+    async fn claude_login(&self) -> Result<ClaudeLogin, connectrpc::ConnectError> {
+        let login = &self.app.claude_login;
+        let claude_bin = self.app.settings.effective().or_fail()?.claude.bin;
+        let told = famulen_core::claude::login::status(&claude_bin).await;
+        let (status, failure) = match told {
+            Ok(status) => (Some(status), String::new()),
+            Err(error) => (None, format!("{error:#}")),
+        };
+        // A lost login is not found again here: `auth status` says only that
+        // credentials are kept, not that they still work. A turn that goes
+        // through finds it.
+        Ok(ClaudeLogin {
+            logged_in: status.is_some_and(|s| s.logged_in),
+            expires_at_ms: status.and_then(|s| s.expires_at).map_or(0, |at| at * 1000),
+            lost_at_ms: login.lost_at().or_fail()?.map_or(0, |at| at * 1000),
+            logging_in: login.logging_in(),
+            failure,
+            ..Default::default()
+        })
+    }
+
     fn speech_models(&self) -> anyhow::Result<SpeechModels> {
         let speech = &self.app.speech;
         let used = self.app.models.assignment(CoreRole::Voice)?;
@@ -449,6 +472,60 @@ impl ModelService for Api {
             accounts: told.into_iter().flatten().collect(),
             ..Default::default()
         })
+    }
+
+    async fn get_claude_login(
+        &self,
+        _ctx: RequestContext,
+        _request: ServiceRequest<'_, Empty>,
+    ) -> ServiceResult<ClaudeLogin> {
+        Response::ok(self.claude_login().await?)
+    }
+
+    async fn start_claude_login(
+        &self,
+        _ctx: RequestContext,
+        _request: ServiceRequest<'_, Empty>,
+    ) -> ServiceResult<ClaudeLoginStarted> {
+        let claude_bin = self.app.settings.effective().or_fail()?.claude.bin;
+        let started = self.app.claude_login.start(&claude_bin).await.or_fail()?;
+        Response::ok(ClaudeLoginStarted {
+            url: started.url,
+            attempt: started.attempt,
+            ..Default::default()
+        })
+    }
+
+    async fn finish_claude_login(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, FinishClaudeLoginRequest>,
+    ) -> ServiceResult<ClaudeLoginFinished> {
+        let finished = self
+            .app
+            .claude_login
+            .finish(request.attempt, request.code)
+            .await;
+        if finished.is_ok() {
+            self.app
+                .journal
+                .record("setting", "Claude Code logged in from the console");
+        }
+        Response::ok(ClaudeLoginFinished {
+            ok: finished.is_ok(),
+            reason: finished.err().map(|e| format!("{e:#}")).unwrap_or_default(),
+            login: self.claude_login().await?.into(),
+            ..Default::default()
+        })
+    }
+
+    async fn cancel_claude_login(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, CancelClaudeLoginRequest>,
+    ) -> ServiceResult<Empty> {
+        self.app.claude_login.cancel(request.attempt);
+        Response::ok(Empty::default())
     }
 
     async fn get_usage(

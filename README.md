@@ -29,14 +29,14 @@ Famulen は、本体（API と秘書のセッション）とコンソール（�
    cd famulen
    ```
 
-2. [.env.sample](.env.sample) を `.env` に写して書く。Google と Slack を使うなら、先に Famulen 用のアプリを一度だけ登録して、その値を入れる。秘書は Claude Code として動くので、`claude setup-token` で作ったトークンと、金庫の鍵も入れる。作り方はどれも [docs/setup/](docs/setup/README.md) にある。
+2. [.env.sample](.env.sample) を `.env` に写して書く。Google と Slack を使うなら、先に Famulen 用のアプリを一度だけ登録して、その値を入れる。金庫の鍵も入れる。作り方はどれも [docs/setup/](docs/setup/README.md) にある。
 3. 起動する。
 
    ```sh
    docker compose up -d --build
    ```
 
-4. コンソール（http://127.0.0.1:3000/ ）を開き、左の欄から話しかける。設定の「秘書」の頁で秘書に名前を付ける。
+4. コンソール（http://127.0.0.1:3000/ ）を開き、設定の「モデル」の頁で Claude Code にログインしてから、左の欄から話しかける。設定の「秘書」の頁で秘書に名前を付ける。
 5. 設定の「サービス」で Google などのアカウントと Slack のワークスペースを足す。Slack のワークスペースは、足すと「チャネル」にも並ぶ。夢や見張りに使うモデルは、それぞれの頁で変えられる。
 
 コンソールにログインはない。localhost か、Tailscale などの私的なネットワークにだけ開くこと。外から開くときは https で包み、その URL を `FAMULEN_CONSOLE_URL` に入れる。データは Compose のボリュームに置かれる。設定の詳しいことは [docs/spec/config.md](docs/spec/config.md)。

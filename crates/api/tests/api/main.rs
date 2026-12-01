@@ -4,6 +4,7 @@ mod attachments;
 mod attention;
 mod builtin_permissions;
 mod channels;
+mod claude_login;
 mod connections;
 mod conversation;
 mod definitions;

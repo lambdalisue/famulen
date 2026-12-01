@@ -283,6 +283,9 @@ message Inbox {
   repeated HeldInput held = 2;
   // Accounts inferred to belong to a party, waiting for 同じ人 / 別の人.
   repeated AccountQuestion accounts = 3;
+  // When a run failed for want of a Claude Code login, or 0 while none has
+  // since the last login.
+  int64 claude_login_lost_at_ms = 4;
 }
 
 message AccountQuestion {

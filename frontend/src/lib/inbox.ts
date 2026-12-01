@@ -6,7 +6,14 @@ export function useWaiting() {
   const inbox = createKept(() => inboxQuery());
   const approvals = () => (inbox()?.approvals ?? []).filter((a) => a.status === "pending");
   const held = () => inbox()?.held ?? [];
-  return { there: () => inbox() !== undefined, approvals, held, count: () => approvals().length + held().length };
+  const claudeLoginLost = () => (inbox()?.claudeLoginLostAtMs ?? 0n) > 0n;
+  return {
+    there: () => inbox() !== undefined,
+    approvals,
+    held,
+    claudeLoginLost,
+    count: () => approvals().length + held().length + (claudeLoginLost() ? 1 : 0),
+  };
 }
 
 /** The element of a request in the conversation. */

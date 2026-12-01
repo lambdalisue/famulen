@@ -30,7 +30,7 @@ import { createThread } from "~/lib/thread";
 import { useOwner } from "~/lib/owner";
 import { isNarrow, narrow } from "~/lib/viewport";
 import { selection, setSelection, view } from "~/lib/view";
-import { Button, Callout, EmptyState, ErrorState, Icon, IconButton, Keyed, SendTogether, Tag } from "~/components/ui";
+import { Button, Callout, EmptyState, ErrorState, Icon, IconButton, Keyed, LinkButton, SendTogether, Tag } from "~/components/ui";
 import { createResizer } from "~/components/ui/resize";
 
 /** What waits for the owner. What is of a conversation that is not on screen is kept there, with what was begun in it. */
@@ -52,6 +52,22 @@ function Inbox(props: { aide: string; shows: (conversation: bigint) => boolean; 
   };
   return (
     <div id="approvals" ref={props.ref}>
+      <Show when={(inbox()?.claudeLoginLostAtMs ?? 0n) > 0n}>
+        <div class="approval" data-testid="claude-login-lost">
+          <header class="asked-head">
+            <Icon svg={icons.alertTriangle} size={16} />
+            <b>Claude Code のログインが切れている</b>
+          </header>
+          <div class="asked-in">
+            <p class="sub">ログインし直すまで、{props.aide} も手代も Claude Code で動けない。モデルの頁からログインし直せる。</p>
+            <div class="row">
+              <LinkButton variant="primary" small icon={icons.login2} href="/settings/models">
+                ログインし直す
+              </LinkButton>
+            </div>
+          </div>
+        </div>
+      </Show>
       <For each={heldOnes()}>
         {(h) => (
           <div class="approval" hidden={!props.shows(h.conversation)}>

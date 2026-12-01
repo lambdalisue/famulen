@@ -594,6 +594,61 @@ service ModelService {
   rpc GetModelLimits(Empty) returns (ModelLimits) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
+  // Whether the Claude Code Famulen runs is logged in, as it tells.
+  rpc GetClaudeLogin(Empty) returns (ClaudeLogin) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (console_only) = true;
+  }
+  // Start logging Claude Code in, ending a login going on: the page the
+  // owner opens to allow it, which shows the code to paste back.
+  rpc StartClaudeLogin(Empty) returns (ClaudeLoginStarted) {
+    option (console_only) = true;
+  }
+  // Hand Claude Code the code the owner pasted. Claude Code keeps what it
+  // logs in with; Famulen never sees it.
+  rpc FinishClaudeLogin(FinishClaudeLoginRequest) returns (ClaudeLoginFinished) {
+    option (console_only) = true;
+  }
+  // End the login started, while it is still the one going on.
+  rpc CancelClaudeLogin(CancelClaudeLoginRequest) returns (Empty) {
+    option (console_only) = true;
+  }
+}
+
+message ClaudeLogin {
+  bool logged_in = 1;
+  // When the login runs out, or 0 when Claude Code does not tell.
+  int64 expires_at_ms = 2;
+  // When a run failed for want of a login, or 0 while it has not since the
+  // last login.
+  int64 lost_at_ms = 3;
+  // Whether a login started from the console waits for the code.
+  bool logging_in = 4;
+  // Why Claude Code could not be asked.
+  string failure = 5;
+}
+
+message ClaudeLoginStarted {
+  string url = 1;
+  // Which login this is: a page names it back, so that one left open does
+  // not finish or end a login another page has started since.
+  uint64 attempt = 2;
+}
+
+message FinishClaudeLoginRequest {
+  string code = 1;
+  uint64 attempt = 2;
+}
+
+message CancelClaudeLoginRequest {
+  uint64 attempt = 1;
+}
+
+message ClaudeLoginFinished {
+  bool ok = 1;
+  // Why it did not log in, from what Claude Code said.
+  string reason = 2;
+  ClaudeLogin login = 3;
 }
 
 // One run of a routine to come.

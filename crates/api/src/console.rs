@@ -495,6 +495,7 @@ impl Api {
             approvals,
             held,
             accounts,
+            claude_login_lost_at_ms: self.app.claude_login.lost_at()?.map_or(0, |at| at * 1000),
             ..Default::default()
         })
     }

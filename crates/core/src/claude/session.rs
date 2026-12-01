@@ -229,6 +229,9 @@ pub struct Services<S> {
     pub reader: Option<Arc<dyn Reader>>,
     /// The owner's time zone.
     pub tz: Tz,
+    /// Told when a turn fails for want of Claude Code's login, and when one
+    /// goes through again.
+    pub login: Option<crate::claude::login::Login>,
     /// Where the resident process works.
     pub workdir: PathBuf,
 }
@@ -266,6 +269,7 @@ impl<S: Slack + Clone> Services<S> {
             gateway: None,
             reader: None,
             tz: Tz::UTC,
+            login: None,
             workdir: PathBuf::new(),
         }
     }
@@ -507,8 +511,12 @@ fn on_inbound<S: Slack + Clone + 'static>(
             is_error,
             usage,
             cached,
+            text,
             ..
         } => {
+            if let Some(login) = &services.login {
+                tell_login(login, is_error, &text);
+            }
             if let Some((models, spec)) = &services.usage
                 && let Err(error) = models.record(crate::models::Role::Secretary, spec, &usage)
             {
@@ -590,6 +598,26 @@ fn on_inbound<S: Slack + Clone + 'static>(
             }
         }
     }
+}
+
+/// Tell of a turn that failed for want of a login, or of one that went
+/// through, which shows Claude Code is logged in again.
+fn tell_login(login: &crate::claude::login::Login, is_error: bool, text: &str) {
+    if !is_error {
+        if let Err(error) = login.found() {
+            tracing::warn!(%error, "could not mark Claude Code logged in");
+        }
+        return;
+    }
+    if !crate::claude::login::logged_out(text) {
+        return;
+    }
+    let login = login.clone();
+    tokio::spawn(async move {
+        if let Err(error) = login.lost().await {
+            tracing::warn!(%error, "could not tell that Claude Code is logged out");
+        }
+    });
 }
 
 fn remember_session(conversations: &Conversations, audience: &Audience, session_id: &str) {
@@ -1571,6 +1599,53 @@ mod tests {
             }
         );
         assert!(services.store.running().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_secretary_turn_that_fails_for_want_of_login_is_told_apart_and_one_that_goes_through_finds_it_again()
+     {
+        let (mut services, audience) = in_turn(crate::input::Sender::Owner, slack(false));
+        let store = services.store.clone();
+        let (notices, _) =
+            crate::notices::testing::notices(store.clone(), services.permissions.clone());
+        let console = crate::console_log::ConsoleLog::new(store.clone());
+        let login = crate::claude::login::Login::new(store, console, notices);
+        services.login = Some(login.clone());
+        let services = Arc::new(services);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let ended = |is_error: bool, text: &str| Inbound::Result {
+            session_id: "s".into(),
+            is_error,
+            text: text.into(),
+            usage: Default::default(),
+            cached: Default::default(),
+            lost: false,
+        };
+        let lost = || async {
+            // Told of it apart from the turn, so that it waits for nothing.
+            for _ in 0..100 {
+                if login.lost_at().unwrap().is_some() {
+                    return true;
+                }
+                tokio::task::yield_now().await;
+            }
+            false
+        };
+
+        on_inbound(
+            ended(true, "API Error: 529 Overloaded"),
+            &tx,
+            &services,
+            &audience,
+        );
+        assert!(!lost().await, "another failure is not the login's");
+
+        let logged_out = "Not logged in · Please run /login";
+        on_inbound(ended(true, logged_out), &tx, &services, &audience);
+        assert!(lost().await);
+
+        on_inbound(ended(false, "done"), &tx, &services, &audience);
+        assert_eq!(login.lost_at().unwrap(), None);
     }
 
     #[test]
