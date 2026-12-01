@@ -17,7 +17,7 @@ import { followEvents } from "~/lib/events";
 import { createKept } from "~/lib/kept";
 import { ASIDE, BOTTOM, SECTIONS, tabOf, wayBack } from "~/lib/tabs";
 import { followKeyboard, isNarrow, layoutHeld } from "~/lib/viewport";
-import { openTalk, place } from "~/lib/talks";
+import { openTalk, place, summoned } from "~/lib/talks";
 import { followChatHistory } from "~/lib/chatHistory";
 import { notebookHref } from "~/lib/markdown";
 import { pageTitle } from "~/lib/view";
@@ -151,6 +151,19 @@ export default function Shell(props: { children?: JSX.Element }) {
   createEffect(() => {
     document.body.classList.toggle("chat-open", chatOpen());
   });
+  // Brought to write from the page: the conversation comes up, and its box takes the words.
+  createEffect(
+    on(
+      summoned,
+      () => {
+        closeImage();
+        workgroupSheet?.close();
+        if (isNarrow()) setChatOpen(true);
+        document.getElementById("say")?.focus();
+      },
+      { defer: true },
+    ),
+  );
   const address = () => `${location.pathname}${location.search}${location.hash}`;
   const fold = () => {
     // Closing it may open the conversation, as the focus goes back there.

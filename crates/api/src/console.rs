@@ -628,7 +628,22 @@ impl ConsoleService for Api {
         {
             return Err(fail("続ける会話が見つからない"));
         }
-        let selection = given(&r.selection).map(str::to_owned);
+        let about_record = match r.record.as_option().filter(|a| !a.id.is_empty()) {
+            None => None,
+            Some(a) => {
+                let records = &self.app.records;
+                let found = records
+                    .get(&a.kind, &a.id)
+                    .or_fail()?
+                    .ok_or_else(|| fail("話す記録が見つからない"))?;
+                let code = records.code(&a.kind, &found.id).or_fail()?;
+                Some((found.id.clone(), format!("{code}：{}", found.title())))
+            }
+        };
+        let selection = match &about_record {
+            Some((_, named)) => Some(named.clone()),
+            None => given(&r.selection).map(str::to_owned),
+        };
         let about = [
             (!r.view.is_empty()).then(|| format!("{} · {}", workgroup.name, r.view)),
             selection.clone().map(|s| format!("「{s}」について")),
@@ -641,7 +656,10 @@ impl ConsoleService for Api {
             "g2" => "Even G2",
             _ => "コンソール",
         };
-        let meta = json!({ "origin": origin, "about": about, "workgroup": workgroup.id, "attached": attached });
+        let mut meta = json!({ "origin": origin, "about": about, "workgroup": workgroup.id, "attached": attached });
+        if let Some((id, _)) = &about_record {
+            meta["record"] = json!(id);
+        }
         let m = self.say(Who::Owner, text, meta, to.as_ref()).or_fail()?;
         let input = Input {
             sender: Sender::Owner,
@@ -696,11 +714,21 @@ impl ConsoleService for Api {
                     .ok_or_else(|| fail(format!("no conversation {id}")))?,
             ),
         };
-        let found = all
-            .recent(&r.workgroup, before.as_ref(), limit + 1)
-            .or_fail()?;
-        let (mut found, more) = page(found, limit);
+        let (mut found, more) = match r.record.as_option().filter(|a| !a.id.is_empty()) {
+            Some(a) => {
+                let about = all.about(&self.app.console, &a.id).or_fail()?;
+                let shown = about.into_iter().filter(|c| c.shown_in(&r.workgroup));
+                (shown.collect(), false)
+            }
+            None => {
+                let found = all
+                    .recent(&r.workgroup, before.as_ref(), limit + 1)
+                    .or_fail()?;
+                page(found, limit)
+            }
+        };
         if r.also != 0
+            && r.record.as_option().is_none_or(|a| a.id.is_empty())
             && !found.iter().any(|c| c.id == r.also)
             && let Some(also) = all.get(r.also).or_fail()?
             && also.shown_in(&r.workgroup)

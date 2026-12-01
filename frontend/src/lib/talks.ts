@@ -214,3 +214,19 @@ export const SOURCES: { [source: string]: string } = {
 };
 
 export const titleOf = (c: Conversation | undefined) => c?.title || (c && SOURCES[c.source] ? `${SOURCES[c.source]}の知らせ` : "（題のない話）");
+
+const [summoned, setSummoned] = createSignal(0);
+/** Each time the owner is brought to write somewhere from the page; the conversation opens to it on a phone. */
+export { summoned };
+
+/** Bring the owner to write in `to`, from the page beside the conversation. */
+export function writeIn(to: Place) {
+  go(to);
+  setSummoned((n) => n + 1);
+}
+
+/** The conversations about a record, read again with the rest. */
+export const aboutQuery = query(
+  async (workgroup: string, kind: string, id: string) => (await api.console.listConversations({ workgroup, record: { kind, id } })).conversations,
+  "conversations",
+);

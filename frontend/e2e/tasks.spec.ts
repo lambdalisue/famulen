@@ -380,3 +380,42 @@ test.describe("定期", () => {
     await expect(nav.getByRole("link", { name: "定期の仕事" })).toHaveCount(0);
   });
 });
+
+test("a task's page begins a conversation about it and goes on in the ones there are", async ({ page, request }) => {
+  const t = await record(request, "tasks", "話しかけるタスク");
+  await call(request, "ConsoleService", "Send", { text: "e2e 関わらない話", workgroup: "all", newConversation: true });
+  await visit(page, `/tasks?id=${t.id}`, "タスク · 話しかけるタスク");
+  const talks = detail(page).getByRole("region", { name: "この記録についての話" });
+  await expect(talks).toContainText("まだ話していない");
+
+  await talks.getByRole("button", { name: "新しい話" }).click();
+  const box = page.getByPlaceholder(/に頼む$/);
+  await expect(box).toBeFocused();
+  await expect(page.locator("#selection")).toContainText(`タスク：話しかけるタスク（${t.code}）`);
+  const dest = page.getByRole("group", { name: "送り先" });
+  await expect(dest.getByRole("button", { name: "新しい話" })).toHaveAttribute("aria-pressed", "true");
+  await box.fill("e2e タスクの話 進み具合は");
+  await page.getByRole("button", { name: "送る", exact: true }).click();
+  await expect(box).toHaveValue("");
+  await expect(talks.getByRole("listitem")).toHaveCount(1);
+  await expect(talks.getByRole("listitem")).toContainText("e2e タスクの話 進み具合は");
+
+  // From elsewhere, the task's conversation is opened from its page to go on in.
+  await page.getByRole("button", { name: /^話の一覧へ/ }).click();
+  await talks.getByRole("button", { name: "e2e タスクの話 進み具合は" }).click();
+  await expect(page.locator(".talk-name")).toContainText("e2e タスクの話 進み具合は");
+  await expect(dest.getByRole("button", { name: "続き" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#selection")).toContainText(`タスク：話しかけるタスク（${t.code}）`);
+  await box.fill("e2e タスクの話 その続き");
+  await page.getByRole("button", { name: "送る", exact: true }).click();
+  await expect(box).toHaveValue("");
+
+  const { conversations } = await call<{ conversations: { id: string }[] }>(request, "ConsoleService", "ListConversations", {
+    record: { kind: "tasks", id: t.id },
+  });
+  expect(conversations).toHaveLength(1);
+  const { messages } = await call<{ messages: { text: string; who: string }[] }>(request, "ConsoleService", "ListMessages", {
+    conversation: conversations[0].id,
+  });
+  expect(messages.filter((m) => m.who === "SPEAKER_OWNER").map((m) => m.text)).toEqual(["e2e タスクの話 進み具合は", "e2e タスクの話 その続き"]);
+});

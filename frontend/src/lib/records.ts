@@ -119,6 +119,9 @@ export const KIND_NAMES: { [kind: string]: string } = {
   contracts: "契約",
 };
 
+/** What the owner reads of a record put beside what they say. */
+export const aboutOf = (r: { kind: string; title: string; code: string }) => `${KIND_NAMES[r.kind] ?? r.kind}：${r.title}（${r.code}）`;
+
 const NAMES: { [name: string]: string } = {
   Status: "状態",
   Assignee: "担当",

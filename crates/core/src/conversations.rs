@@ -504,6 +504,24 @@ impl Conversations {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The conversations the owner talked about the record `id` in, and the
+    /// one it was delegated in when it is a task, the one used last first.
+    pub fn about(&self, log: &ConsoleLog, id: &str) -> anyhow::Result<Vec<Conversation>> {
+        let mut ids = Vec::new();
+        for m in log.about(id)? {
+            ids.extend(self.of_message(&m)?);
+        }
+        ids.extend(self.of(&task_key(id))?);
+        ids.sort_unstable();
+        ids.dedup();
+        let mut found = Vec::new();
+        for id in ids {
+            found.extend(self.get(id)?);
+        }
+        found.sort_by_key(|c| std::cmp::Reverse((c.used_at, c.id)));
+        Ok(found)
+    }
+
     /// What the secretary told without being asked, before the owner took
     /// part: the latest of it older than `before` that `shown` says yes to,
     /// oldest first; `0` starts from the newest.

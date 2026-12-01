@@ -1208,3 +1208,19 @@ test("an answer tapped again and again while it is sent goes once", async ({ pag
   await expect(card).toHaveCount(0);
   expect(sent.calls).toBe(1);
 });
+
+test("a task's page brings up the conversation to talk about it", async ({ page, request }) => {
+  const t = await record(request, "tasks", "スマホで話すタスク");
+  await visit(page, `/tasks?id=${t.id}`, "タスク · スマホで話すタスク");
+  const talks = detail(page).getByRole("region", { name: "この記録についての話" });
+  await talks.getByRole("button", { name: "新しい話" }).tap();
+  await expect(page.locator("body")).toHaveClass(/\bchat-open\b/);
+  await expect(page.locator("#selection")).toContainText(`タスク：スマホで話すタスク（${t.code}）`);
+  const box = page.getByPlaceholder(/に頼む$/);
+  await expect(box).toBeFocused();
+  await box.fill("e2e スマホ タスクの話");
+  await page.getByRole("button", { name: "送る", exact: true }).tap();
+  await expect(page.getByTestId("message").filter({ hasText: "e2e スマホ タスクの話" })).toBeVisible();
+  await page.getByRole("button", { name: "閉じる" }).first().tap();
+  await expect(talks.getByRole("listitem")).toContainText("e2e スマホ タスクの話");
+});

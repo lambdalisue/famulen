@@ -29,7 +29,7 @@ import { createTalk, createTalks, forgetLast, go, lastOpen, NOTICES, openTalk, t
 import { createThread } from "~/lib/thread";
 import { useOwner } from "~/lib/owner";
 import { isNarrow, narrow } from "~/lib/viewport";
-import { selection, setSelection, view } from "~/lib/view";
+import { selectedRecord, selection, setSelection, view } from "~/lib/view";
 import { Button, Callout, EmptyState, ErrorState, Icon, IconButton, Keyed, SendTogether, Tag } from "~/components/ui";
 import { createResizer } from "~/components/ui/resize";
 
@@ -500,6 +500,7 @@ export default function Chat(props: { open: boolean; setOpen: (open: boolean) =>
         workgroup: of,
         view: view(),
         selection: selection(),
+        record: selectedRecord(),
         attachments: files.flatMap((f) => f.id ?? []),
         replyTo: to ?? 0n,
         conversation: on ?? 0n,

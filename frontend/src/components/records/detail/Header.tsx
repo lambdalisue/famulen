@@ -5,7 +5,7 @@ import { own } from "~/lib/colors";
 import { say } from "~/lib/act";
 import { useWorkgroups } from "~/lib/workgroups";
 import * as icons from "~/lib/icons";
-import { KIND_NAMES, type Rec } from "~/lib/records";
+import { aboutOf, type Rec } from "~/lib/records";
 import type { SaveRecord } from "./useRecordEdit";
 
 export const copy = (text: string, what: string) => void navigator.clipboard?.writeText(text).then(() => say(`${what}を写した`));
@@ -146,7 +146,7 @@ export default function Header(props: {
           value={props.view}
           onChoose={props.onView}
         />
-        <AskAbout framed what={`${KIND_NAMES[r().kind] ?? r().kind}：${r().title}（${r().code}）`} />
+        <AskAbout framed what={aboutOf(r())} record={{ kind: r().kind, id: r().id }} />
         <IconButton variant="danger" icon={icons.trash} label={`${r().title}を消す`} onClick={() => props.onRemove()} />
       </div>
       <div class="rec-named">

@@ -4,6 +4,7 @@ package famulen.v1;
 
 import "famulen/v1/common.proto";
 import "famulen/v1/options.proto";
+import "famulen/v1/records.proto";
 
 enum Speaker {
   SPEAKER_UNSPECIFIED = 0;
@@ -167,6 +168,9 @@ message ListConversationsRequest {
   // One that is told besides, however long ago it was used, when the workgroup
   // shows it; 0 is none.
   int64 also = 4;
+  // Only those the owner talked about this record in, or it was delegated in,
+  // however long ago they were used; before, limit and also are not heeded.
+  RecordRef record = 5;
 }
 
 message ListConversationsResponse {
@@ -205,6 +209,9 @@ message SendRequest {
   // Where it was said: empty is the console in a browser, g2 the Even G2
   // glasses.
   string device = 9;
+  // The record the owner talks about. The secretary is told it by its kind,
+  // code and title in place of selection, and the conversation is found by it.
+  RecordRef record = 10;
 }
 
 message PostMessageRequest {

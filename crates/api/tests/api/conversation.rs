@@ -464,3 +464,88 @@ async fn a_record_named_shortly_in_what_was_said_is_told_by_its_path() {
     let listed = call(&api, "ConsoleService/ListMessages", json!({})).await;
     assert_eq!(texts(&listed), [told.as_str()]);
 }
+
+#[tokio::test]
+async fn what_is_said_about_a_record_tells_the_secretary_which_and_its_conversations_are_listed() {
+    let dir = temp();
+    let api = open(&dir);
+    let task = call(
+        &api,
+        "RecordService/SaveRecord",
+        json!({ "kind": "tasks", "title": "見積もり", "fields": [] }),
+    )
+    .await;
+    let id = task["id"].as_str().unwrap();
+    let code = task["code"].as_str().unwrap();
+    let about = json!({ "kind": "tasks", "id": id });
+    let send = async |text: &str, more: Value| {
+        let mut body = json!({ "text": text, "workgroup": "all" });
+        body.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        call(&api, "ConsoleService/Send", body).await
+    };
+
+    // What the console wrote of it is not what the secretary is told.
+    let said = send(
+        "どうなってる？",
+        json!({ "newConversation": true, "record": about, "selection": "ほかのもの" }),
+    )
+    .await;
+    let input = api.app().store.next_pending().unwrap().unwrap().input;
+    let told = format!("{code}：見積もり");
+    assert!(input.render().contains(&told), "{}", input.render());
+    assert!(!input.render().contains("ほかのもの"));
+    send("別の話", json!({ "newConversation": true })).await;
+    let listed = call(
+        &api,
+        "ConsoleService/ListConversations",
+        json!({ "record": about }),
+    )
+    .await;
+    let ids: Vec<_> = listed["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].clone())
+        .collect();
+    assert_eq!(ids, [said["conversation"].clone()]);
+
+    let none = json!({ "kind": "tasks", "id": "01NOTHERE0000000000000000" });
+    let (status, _) = try_call(
+        &api,
+        "ConsoleService/Send",
+        json!({ "text": "a", "workgroup": "all", "record": none }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn the_conversation_a_task_was_delegated_in_is_one_about_it() {
+    let dir = temp();
+    let api = open(&dir);
+    let send = json!({ "text": "調べておいて", "workgroup": "all" });
+    let asked = call(&api, "ConsoleService/Send", send).await;
+    let row = api.app().store.next_pending().unwrap().unwrap();
+    api.app().conversations.settle(&row, |_| None).unwrap();
+    api.app().store.start_turn(row.id, "all").unwrap();
+    let task = call_as(
+        &api,
+        "secretary",
+        "WorkerService/DelegateTask",
+        json!({ "title": "調べる", "runner": "agent", "request": "調べて" }),
+    )
+    .await;
+    api.app().store.end_turn().unwrap();
+
+    let about = json!({ "kind": "tasks", "id": task["id"] });
+    let listed = call(
+        &api,
+        "ConsoleService/ListConversations",
+        json!({ "record": about }),
+    )
+    .await;
+    assert_eq!(listed["conversations"][0]["id"], asked["conversation"]);
+    assert_eq!(listed["conversations"].as_array().unwrap().len(), 1);
+}

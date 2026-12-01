@@ -30,6 +30,7 @@ import Items from "./Items";
 import Log from "./Log";
 import Notes from "./Notes";
 import Standing from "./Standing";
+import Talks from "./Talks";
 import { type SaveRecord, useRecordEdit } from "./useRecordEdit";
 
 type Extra = {
@@ -174,6 +175,7 @@ function Content(props: { record: Rec } & Extra) {
               {untrack(() => props.extra?.(r))}
             </div>
             <div class="rec-aside">
+              <Talks record={r()} />
               <Show when={kind()}>{(k) => <Sections record={r()} kind={k()} aide={owner.aide()} save={save} />}</Show>
               <RelatedLinks
                 record={r()}

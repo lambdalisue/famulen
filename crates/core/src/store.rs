@@ -735,6 +735,7 @@ CREATE TABLE IF NOT EXISTS console_messages (
 );
 CREATE INDEX IF NOT EXISTS console_messages_thread ON console_messages (json_extract(meta, '$.thread'));
 CREATE INDEX IF NOT EXISTS console_messages_input ON console_messages (json_extract(meta, '$.input'));
+CREATE INDEX IF NOT EXISTS console_messages_record ON console_messages (json_extract(meta, '$.record'));
 CREATE TABLE IF NOT EXISTS lookout_sources (
     id         INTEGER PRIMARY KEY,
     name       TEXT NOT NULL,

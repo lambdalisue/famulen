@@ -8,7 +8,9 @@ const told = (p: Part) => (typeof p === "string" ? p : p.told);
 const shown = (p: Part) => (typeof p === "string" ? p : p.shown);
 
 const [parts, setParts] = createSignal<Part[]>([]);
-const [selection, setSelection] = createSignal("");
+const [selection, pick] = createSignal("");
+/** The record the picked item is, when it is one: the secretary is told it by its code. */
+const [selectedRecord, setSelectedRecord] = createSignal<{ kind: string; id: string }>();
 
 /** What the owner is looking at, sent along with what they say. */
 export const view = () => parts().map(told).join(" · ");
@@ -27,5 +29,11 @@ export function setView(...names: (Part | undefined)[]) {
   if (!isServer) queueMicrotask(() => setParts(names.filter((n): n is Part => !!n)));
 }
 
-/** The item the owner picked on screen, sent along until removed. */
-export { selection, setSelection };
+/** Pick an item on screen, sent along until removed; a record is named by its kind and id as well. */
+export function setSelection(what: string, record?: { kind: string; id: string }) {
+  pick(what);
+  setSelectedRecord(what ? record : undefined);
+}
+
+/** The item the owner picked on screen. */
+export { selection, selectedRecord };

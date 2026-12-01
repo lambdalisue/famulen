@@ -181,6 +181,17 @@ impl ConsoleLog {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The owner's messages said about the record `id`, oldest first.
+    pub fn about(&self, id: &str) -> anyhow::Result<Vec<Message>> {
+        let conn = self.store.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, at, who, text, meta FROM console_messages
+             WHERE json_extract(meta, '$.record') = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![id], row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// The messages kept as one of `inputs`, oldest first.
     pub fn of_inputs(&self, inputs: &[i64]) -> anyhow::Result<Vec<Message>> {
         let conn = self.store.conn();
