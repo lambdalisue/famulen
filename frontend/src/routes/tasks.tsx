@@ -1,17 +1,17 @@
 import { createAsync, useNavigate } from "@solidjs/router";
 import { createSignal, For, Match, Show, Switch } from "solid-js";
-import { DelegatedPage, DelegatedSummary, Delegation } from "~/components/records/Delegated";
+import { cancel, DelegatedPage, DelegatedSummary, Delegation } from "~/components/records/Delegated";
 import RecordDetail from "~/components/records/detail/RecordDetail";
 import RecordsPage, { type Group } from "~/components/records/RecordsPage";
 import { AddRoutine, Runs, useRoutineParts } from "~/components/records/RoutineParts";
-import { finish, taskParts } from "~/components/records/TaskRow";
+import { callOff, finish, taskParts } from "~/components/records/TaskRow";
 import { Button, Callout, IconButton, List, ListRow, Segmented, whenConfirmed } from "~/components/ui";
 import { shortTime } from "~/lib/dates";
 import * as icons from "~/lib/icons";
 import { useOwner } from "~/lib/owner";
 import { useParam } from "~/lib/params";
 import { usePicked } from "~/lib/picked";
-import { bucketOf, isOver, type Rec, valueOf } from "~/lib/records";
+import { bucketOf, isOver, type Rec, valueOf, WORKER } from "~/lib/records";
 import { cancelWake, wakesQuery } from "~/lib/routines";
 import { byName } from "~/lib/words";
 
@@ -44,14 +44,23 @@ function Tabs(props: { tab: Tab }) {
   );
 }
 
-/** Finish a task, or take it up again, from its detail. */
+/** Finish a task or call it off, or take it up again, from its detail. */
 function Finish(props: { task: Rec }) {
   const over = () => isOver(props.task);
+  // A delegated task is called off through its delegation, which asks first,
+  // since that stops the worker on it.
+  const off = () =>
+    valueOf(props.task, "Assignee") === WORKER ? cancel(props.task.id, props.task.title) : callOff(props.task);
   return (
-    <div>
+    <div class="row">
       <Button variant={over() ? undefined : "primary"} icon={over() ? icons.arrowBackUp : icons.check} onClick={() => finish(props.task)}>
         {over() ? "まだに戻す" : "済にする"}
       </Button>
+      <Show when={!over()}>
+        <Button icon={icons.circleX} onClick={off}>
+          やめる
+        </Button>
+      </Show>
     </div>
   );
 }

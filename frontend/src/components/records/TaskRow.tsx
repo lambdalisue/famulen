@@ -16,6 +16,11 @@ export function finish(t: Rec) {
   return put(t, "Status", isOver(t) ? "pending" : "done", isOver(t) ? "戻した" : "済にした");
 }
 
+/** Call a task off: it is not needed any more, which is not the same as done. */
+export function callOff(t: Rec) {
+  return put(t, "Status", "cancelled", "やめた");
+}
+
 /** The box that finishes a task. */
 function Check(props: { task: Rec }) {
   const over = () => isOver(props.task);
