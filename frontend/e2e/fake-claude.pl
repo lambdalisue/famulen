@@ -6,6 +6,7 @@
 # `e2e-work` searches the web as the test lets it, one holding
 # `e2e-long-bash` to run many lines of it, one holding `e2e-plan`
 # tells of a plan and writes until the test lets it end, one holding
+# `e2e-logged-out` fails as Claude Code does once logged out, one holding
 # `e2e-rich` writes as it goes, keeps a timeline, runs tests and changes a
 # file, waiting where the test lets it on, and one holding `e2e-hold` goes
 # on until it is stopped.
@@ -15,7 +16,9 @@
 # a commit and a reason can be seen; asked to tidy records, it makes a
 # task of those titled `e2e-todo` and doubts those titled `e2e-stale`; any
 # other one-shot call gets no answer. Asked for the account's usage, it tells
-# limits that reset a few hours and a few days from now.
+# limits that reset a few hours and a few days from now. Asked of its login, it
+# is logged in unless a test made it otherwise with `claude-logged-out` in the
+# gates; it logs in again with the code `e2e-code`.
 use strict;
 use warnings;
 $| = 1;
@@ -29,6 +32,26 @@ sub gate {
     }
 }
 
+if (@ARGV >= 2 && $ARGV[0] eq "auth" && $ARGV[1] eq "status") {
+    if (-e "$ENV{E2E_GATES}/claude-logged-out") {
+        print qq({"loggedIn":false,"authMethod":"none"}\n);
+        exit 1;
+    }
+    print qq({"loggedIn":true,"authMethod":"claude.ai","loginExpiresAt":4102444800000}\n);
+    exit 0;
+}
+if (@ARGV >= 2 && $ARGV[0] eq "auth" && $ARGV[1] eq "login") {
+    print "\e[4mhttps://claude.ai/oauth/authorize?state=e2e\e[24m\n\nPaste code here if prompted > ";
+    my $code = <STDIN> // "";
+    $code =~ s/\s+\z//;
+    if ($code ne "e2e-code") {
+        print "\nOAuth error: Invalid code\n";
+        exit 1;
+    }
+    unlink "$ENV{E2E_GATES}/claude-logged-out";
+    print "\nLogin successful.\n";
+    exit 0;
+}
 if (grep { $_ eq "--json-schema" } @ARGV) {
     my $prompt = do { local $/; <STDIN> } // "";
     if ($prompt =~ /^Records to look at/) {
@@ -88,6 +111,12 @@ while (my $line = <STDIN>) {
         gate("found");
         print qq({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"w1","content":"x"}]}}\n);
         gate("end");
+    }
+    if ($line =~ /e2e-logged-out/) {
+        open my $out, ">", "$ENV{E2E_GATES}/claude-logged-out";
+        close $out;
+        print qq({"type":"result","subtype":"success","is_error":true,"result":"Not logged in \xc2\xb7 Please run /login","session_id":"e2e","usage":{"input_tokens":0,"output_tokens":0}}\n);
+        next;
     }
     sleep 600 if $line =~ /e2e-hold/;
     if ($line =~ /e2e-rich/) {

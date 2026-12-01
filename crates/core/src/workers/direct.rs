@@ -448,18 +448,7 @@ pub(super) fn fault(why: &str) -> Fault {
         "out of extra usage",
     ]) {
         Fault::Limit
-    } else if has(&[
-        "/login",
-        "please log in",
-        "logged out",
-        "not logged in",
-        "invalid api key",
-        "oauth token has expired",
-        "oauth token revoked",
-        "authentication_error",
-        "error: 401",
-        "401 unauthorized",
-    ]) {
+    } else if crate::claude::login::logged_out(&why) {
         Fault::Login
     } else {
         Fault::Other

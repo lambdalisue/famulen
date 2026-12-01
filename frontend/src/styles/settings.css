@@ -121,6 +121,7 @@
 .model-groups { display: flex; flex-direction: column; gap: 14px; }
 .model-groups-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
 .model-group { display: flex; flex-direction: column; gap: 6px; }
+.claude-login { display: flex; flex-direction: column; gap: 8px; }
 .model-add { display: flex; flex-direction: column; gap: 18px; }
 .model-fields { display: flex; flex-direction: column; gap: 14px; }
 .model-fields .segs { flex-wrap: wrap; }

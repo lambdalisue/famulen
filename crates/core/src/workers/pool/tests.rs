@@ -1780,6 +1780,51 @@ async fn an_agent_that_ends_without_a_result_is_a_failure_told_to_the_secretary(
     assert_eq!(app.store.count_pending().unwrap(), 1);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_worker_turn_that_fails_for_want_of_login_tells_that_claude_code_is_logged_out() {
+    let script = r#"#!/bin/sh
+read -r init; read -r ask
+echo '{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login"}'
+"#;
+    let (app, _dir, _id) = run_agent("pool-agent-logged-out", script, &[("Runner", "agent")]).await;
+    let run = app.workers.runs.get(1).unwrap().unwrap();
+    assert_eq!(run.outcome, Some(Outcome::Failed));
+    let mut told = false;
+    for _ in 0..100 {
+        told = app.claude_login.lost_at().unwrap().is_some();
+        if told {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(told);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_worker_turn_that_goes_through_tells_that_claude_code_is_logged_in_again() {
+    let script = r#"#!/bin/sh
+read -r init; read -r ask
+echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
+"#;
+    let dir = TempDir::new("pool-agent-logged-in");
+    let (app, pool, _id) = agent_app(&dir, script, &[("Runner", "agent")]);
+    app.claude_login.lost().await.unwrap();
+    for _ in 0..200 {
+        pool.tick().await.unwrap();
+        if app.workers.runs.open().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        app.workers.runs.get(1).unwrap().unwrap().outcome,
+        Some(Outcome::Done)
+    );
+    assert!(app.claude_login.lost_at().unwrap().is_none());
+}
+
 #[tokio::test]
 async fn the_end_of_a_task_names_the_working_memory_that_speaks_of_it() {
     let b = bench("pool-working", Fake::default());

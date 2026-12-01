@@ -167,7 +167,8 @@ impl Notices {
         let message = self.message(ticket)?;
         let devices = self.devices()?;
         join_all(devices.iter().map(|d| async {
-            if let Err(error) = self.send_again(ticket.id, d.id, &message).await {
+            let waits = || crate::approvals::answered(&self.store, ticket.id).map(|done| !done);
+            if let Err(error) = self.send_again(d.id, &message, waits).await {
                 tracing::warn!(%error, device = %d.name, "could not send a notice");
             }
         }))
@@ -175,9 +176,34 @@ impl Notices {
         Ok(())
     }
 
-    /// Send to a device, and try again while the request still waits and the
-    /// device is still one to tell.
-    async fn send_again(&self, request: i64, id: i64, message: &Value) -> anyhow::Result<()> {
+    /// Tell every device of something that is not a request, such as that
+    /// what Famulen runs on needs the owner, while `still` says it holds.
+    pub async fn announce(
+        &self,
+        title: &str,
+        body: &str,
+        rest: Value,
+        still: impl Fn() -> anyhow::Result<bool>,
+    ) -> anyhow::Result<()> {
+        let message = self.notice(title, body, rest)?;
+        let devices = self.devices()?;
+        join_all(devices.iter().map(|d| async {
+            if let Err(error) = self.send_again(d.id, &message, &still).await {
+                tracing::warn!(%error, device = %d.name, "could not send a notice");
+            }
+        }))
+        .await;
+        Ok(())
+    }
+
+    /// Send to a device, and try again while `still` says what it tells
+    /// holds and the device is still one to tell.
+    async fn send_again(
+        &self,
+        id: i64,
+        message: &Value,
+        still: impl Fn() -> anyhow::Result<bool>,
+    ) -> anyhow::Result<()> {
         for wait in self.waits {
             match self.send(id, message).await {
                 Ok(()) => return Ok(()),
@@ -185,7 +211,7 @@ impl Notices {
             }
             tokio::time::sleep(*wait).await;
             let left = self.devices()?.iter().any(|d| d.id == id);
-            if !left || crate::approvals::answered(&self.store, request)? {
+            if !left || !still()? {
                 return Ok(());
             }
         }

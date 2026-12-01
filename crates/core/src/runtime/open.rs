@@ -251,6 +251,7 @@ fn open_app_on(config: &Config, store: Store) -> anyhow::Result<App> {
         );
         (models.with_speech(speech.clone()), speech)
     };
+    let notices = crate::notices::Notices::new(store.clone(), permissions.clone());
     let app = App {
         store: store.clone(),
         records: records.clone(),
@@ -274,7 +275,8 @@ fn open_app_on(config: &Config, store: Store) -> anyhow::Result<App> {
             store.clone(),
             gateway.clone(),
         ),
-        notices: crate::notices::Notices::new(store.clone(), permissions.clone()),
+        notices: notices.clone(),
+        claude_login: crate::claude::login::Login::new(store.clone(), console.clone(), notices),
         permissions,
         models,
         speech,

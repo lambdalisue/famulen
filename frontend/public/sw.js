@@ -1,7 +1,7 @@
 /*
  * The service worker: it shows the notices Famulen sends and opens the
- * request one is about. It keeps no pages, so the console is always the
- * newest.
+ * request or the page of the console one is about. It keeps no pages, so
+ * the console is always the newest.
  */
 
 self.addEventListener("install", () => self.skipWaiting());
@@ -21,7 +21,7 @@ self.addEventListener("push", (event) => {
       icon: notice.icon,
       tag: notice.tag,
       lang: "ja",
-      data: { confirm: notice.confirm },
+      data: { confirm: notice.confirm, url: notice.url },
     }),
   );
 });
@@ -34,6 +34,18 @@ function told(window, confirm) {
     setTimeout(() => done(false), 3000);
     window.postMessage({ confirm }, [port2]);
   });
+}
+
+/** Open a page of the console a notice names, in the window shown if there is one. */
+async function go(url) {
+  const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  const shown = windows.find((w) => w.focused) ?? windows.find((w) => w.visibilityState === "visible") ?? windows[0];
+  if (!shown) {
+    await self.clients.openWindow(url);
+    return;
+  }
+  await shown.focus().catch(() => {});
+  await shown.navigate(url);
 }
 
 async function open(confirm) {
@@ -52,5 +64,7 @@ async function open(confirm) {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  event.waitUntil(open(event.notification.data?.confirm));
+  const { confirm, url } = event.notification.data ?? {};
+  // Only a page of the console itself is opened.
+  event.waitUntil(typeof url === "string" && url.startsWith("/") && !url.startsWith("//") ? go(url) : open(confirm));
 });

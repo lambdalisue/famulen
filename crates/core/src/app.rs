@@ -54,6 +54,8 @@ pub struct App {
     pub lookout: crate::lookout::Lookout,
     pub triage: crate::triage::Triage,
     pub notices: crate::notices::Notices,
+    /// Claude Code's own login, and whether it was found lost.
+    pub claude_login: crate::claude::login::Login,
     pub journal: Journal,
     pub settings: Settings,
     pub memory_dir: PathBuf,

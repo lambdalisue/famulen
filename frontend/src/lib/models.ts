@@ -6,6 +6,8 @@ import { dateTimeText } from "./dates";
 export const modelsQuery = query(() => api.models.getModels({}), "models");
 /** How much of each agent CLI account's limits is used; nothing when it cannot be read, so the page goes on without it. */
 export const modelLimitsQuery = query(() => api.models.getModelLimits({}).catch(() => undefined), "model-limits");
+/** Whether Claude Code is logged in, as Claude Code itself tells. */
+export const claudeLoginQuery = query(() => api.models.getClaudeLogin({}), "claude-login");
 export const usageQuery = query((span: UsageSpan, day: string) => api.models.getUsage({ span, day }), "usage");
 
 export const conversationUsageQuery = query(

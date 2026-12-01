@@ -2,14 +2,15 @@ import { createAsync, revalidate } from "@solidjs/router";
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import AddModel from "~/components/AddModel";
 import { type AccountLimits, AgentCli, type Model, type ModelLimits, ModelKind, Role, type RoleSetting } from "~/gen/famulen/v1/settings_pb";
-import { act } from "~/lib/act";
+import { act, say } from "~/lib/act";
 import { api } from "~/lib/api";
 import { createLate } from "~/lib/kept";
-import { modelLimitsQuery, modelsQuery, isMetered, kindLabel, limitView } from "~/lib/models";
+import { claudeLoginQuery, modelLimitsQuery, modelsQuery, isMetered, kindLabel, limitView } from "~/lib/models";
+import { dateTimeText } from "~/lib/dates";
 import { useOwner } from "~/lib/owner";
 import * as icons from "~/lib/icons";
 import { setView } from "~/lib/view";
-import { Button, EmptyState, Form, IconButton, List, PageHeader, Tag, TextField, whenConfirmed } from "~/components/ui";
+import { Button, Callout, EmptyState, Form, IconButton, List, PageHeader, Tag, TextField, whenConfirmed } from "~/components/ui";
 
 /** The settings page where each role's model is chosen. */
 const ROLE_PAGES: Record<Role, string> = {
@@ -82,6 +83,7 @@ export default function Models() {
         note="エージェント（秘書・夢・見張り・トリアージ・見極め）が使えるモデル。このマシンで使えるものは自動で入る。どのエージェントにどれを使うかは、それぞれのエージェントの頁で選ぶ。"
         actions={<AddModel candidates={models()?.candidates ?? []} />}
       />
+      <ClaudeLogin />
       <section class="model-groups">
         <div class="model-groups-head">
           <h2>一覧</h2>
@@ -107,6 +109,128 @@ export default function Models() {
   );
 }
 
+/**
+ * Whether Claude Code is logged in, and its own login relayed: the link it
+ * gives is opened here and the code the page shows is pasted back. Famulen
+ * keeps neither; Claude Code does.
+ */
+function ClaudeLogin() {
+  // Read late, as Claude Code takes a moment to tell; the rest of the page does not wait.
+  const login = createLate(() => claudeLoginQuery());
+  const { tz } = useOwner();
+  const [started, setStarted] = createSignal<{ url: string; attempt: bigint }>();
+  const url = () => started()?.url;
+  const [code, setCode] = createSignal("");
+  const [reason, setReason] = createSignal<string>();
+  // Leaving the page calls nothing off: one left behind ends by itself.
+  const [busy, setBusy] = createSignal(false);
+
+  const start = async () => {
+    setBusy(true);
+    setReason(undefined);
+    const go = await act(() => api.models.startClaudeLogin({}), "");
+    setBusy(false);
+    if (go) setStarted({ url: go.url, attempt: go.attempt });
+  };
+  const finish = async (e: SubmitEvent) => {
+    e.preventDefault();
+    const attempt = started()?.attempt;
+    if (attempt === undefined) return;
+    setBusy(true);
+    const done = await act(
+      () => api.models.finishClaudeLogin({ code: code().trim(), attempt }),
+      "",
+    );
+    setBusy(false);
+    if (!done) return;
+    setCode("");
+    setStarted(undefined);
+    if (done.ok) {
+      say("ログインした");
+      await revalidate("inbox").catch(() => undefined);
+    } else setReason(done.reason);
+  };
+  const cancel = async () => {
+    const attempt = started()?.attempt;
+    setStarted(undefined);
+    setCode("");
+    if (attempt !== undefined) await act(() => api.models.cancelClaudeLogin({ attempt }), "");
+  };
+
+  return (
+    <section class="claude-login" aria-label="Claude Code へのログイン">
+      <h2>Claude Code へのログイン</h2>
+      <Show when={login()} fallback={<span class="sub">確かめている</span>}>
+        {(l) => (
+          <Show
+            when={!l().failure}
+            fallback={<Callout tone="warn">Claude Code に聞けなかった：{l().failure}</Callout>}
+          >
+            <Show
+              when={l().loggedIn}
+              fallback={
+                <Callout tone="warn">
+                  ログインしていない。ログインするまで、秘書も手代も Claude Code では動けない。
+                </Callout>
+              }
+            >
+              <Callout icon={icons.check}>
+                ログインしている
+                {l().expiresAtMs > 0n ? `（${dateTimeText(l().expiresAtMs / 1000n, tz())} まで）` : ""}
+              </Callout>
+            </Show>
+          </Show>
+        )}
+      </Show>
+      <Show when={reason()}>
+        {(why) => <Callout tone="danger" live>ログインできなかった：{why()}</Callout>}
+      </Show>
+      <Show
+        when={url()}
+        fallback={
+          <div class="row">
+            <Button
+              icon={icons.login2}
+              classList={{ primary: login() !== undefined && !login()?.loggedIn }}
+              disabled={busy()}
+              onClick={start}
+            >
+              {reason() ? "もう一度ログインする" : login()?.loggedIn ? "ログインし直す" : "ログイン"}
+            </Button>
+          </div>
+        }
+      >
+        {(link) => (
+          <>
+            <p class="sub">
+              下の頁を開いてログインし、そこに出るコードを貼る。
+              <br />
+              <a href={link()} target="_blank" rel="noreferrer" class="mono">
+                {link()}
+              </a>
+            </p>
+            <Form class="row" onSubmit={finish}>
+              <TextField
+                class="grow"
+                placeholder="コード"
+                aria-label="ログインのコード"
+                autocomplete="off"
+                value={code()}
+                onInput={(e) => setCode(e.currentTarget.value)}
+              />
+              <Button variant="primary" type="submit" disabled={busy() || !code().trim()}>
+                ログインする
+              </Button>
+              <Button disabled={busy()} onClick={cancel}>
+                やめる
+              </Button>
+            </Form>
+          </>
+        )}
+      </Show>
+    </section>
+  );
+}
 /** How much of one account's limits is used, and when each starts again. */
 function LimitGauges(props: { account: AccountLimits; named: boolean; now: number; tz: string }) {
   const title = () => `${props.named ? `${props.account.endpoint} の` : ""}アカウントの利用上限`;

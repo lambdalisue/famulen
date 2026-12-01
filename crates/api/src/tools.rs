@@ -322,6 +322,10 @@ mod tests {
             "withdraw_answer",
             "reject_pending",
             "restore_memory",
+            "get_claude_login",
+            "start_claude_login",
+            "finish_claude_login",
+            "cancel_claude_login",
         ] {
             assert!(
                 tools.iter().all(|t| t.def.name != console_only),

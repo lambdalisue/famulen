@@ -24,7 +24,9 @@ Slack のアプリに上げるアイコンは [brand/](../../brand/README.md) �
 
 ## Claude Code
 
-秘書は Claude Code として動く。コンテナの中では対話でログインできないので、ログイン済みのマシンで `claude setup-token` を実行し、出てきたトークンを `.env` の `CLAUDE_CODE_OAUTH_TOKEN` に入れる。コンテナの `/home/node/.claude` はボリュームに残るので、Claude Code の設定は起動し直しても消えない。
+秘書は Claude Code として動く。起動したら、コンソールのモデルの頁から Claude Code にログインする。ログインはコンテナの `/home/node/.claude` に置かれ、ボリュームに残るので、起動し直しても消えない。切れたときも同じ頁からログインし直す。
+
+`.env` に `CLAUDE_CODE_OAUTH_TOKEN` を入れると、Claude Code はコンソールでのログインよりそのトークンを使う。コンソールからログインし直すなら、入れずにおく。
 
 ## 起動
 

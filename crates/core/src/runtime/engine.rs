@@ -74,6 +74,7 @@ pub(super) fn start_engine(
     )));
     services.workdir = config.workdir();
     services.approvals = services.approvals.with_notices(app.notices.clone());
+    services.login = Some(app.claude_login.clone());
     let services = Arc::new(services);
     install_answerer(app, &services);
     let scheduler = Scheduler::new(store.clone(), app.records.clone(), tz);
