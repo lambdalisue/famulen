@@ -305,6 +305,26 @@ async fn a_delegated_task_that_does_not_say_how_is_shown_with_why() {
 }
 
 #[tokio::test]
+async fn a_delegated_task_whose_start_failed_is_shown_with_why() {
+    let dir = temp();
+    let api = open(&dir);
+    let app = api.app().clone();
+    let t = call(&api, "WorkerService/DelegateTask", agent("読む")).await;
+    let id = t["id"].as_str().unwrap();
+    let task = app.records.need(famulen_core::records::TASKS, id).unwrap();
+    let order = famulen_core::workers::Order::of(&task, t["code"].as_str().unwrap()).unwrap();
+    let run = app.workers.runs.begin(id, &order).unwrap().id;
+    app.workers
+        .runs
+        .failed_try(run, "the workspace holds nothing", i64::MAX)
+        .unwrap();
+
+    let listed = call(&api, "WorkerService/ListDelegated", json!({})).await;
+    assert_eq!(listed["queue"][0]["state"], "retrying", "{listed}");
+    assert_eq!(listed["queue"][0]["why"], "the workspace holds nothing");
+}
+
+#[tokio::test]
 async fn a_task_is_bound_to_the_workgroups_it_was_delegated_in_through_the_api_alone() {
     use famulen_core::workers::{ordered, scopes};
     let dir = temp();
