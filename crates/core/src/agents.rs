@@ -7,11 +7,12 @@
 //! [`Question`], and the permissions decide it.
 
 pub mod claude;
+pub mod codex;
 #[cfg(test)]
 mod conformance;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -107,6 +108,12 @@ pub struct Work {
     pub conversation: Option<String>,
     /// Whether to tell of what is written while it is being written.
     pub parts: bool,
+    /// The tools of each server, as its `tools/list` answers, for an agent
+    /// that is told them before it starts.
+    pub listed: Vec<(String, Value)>,
+    /// Famulen's own data directory: an agent that keeps its login apart from
+    /// the owner's keeps it there.
+    pub home: Option<PathBuf>,
 }
 
 /// What an agent's sandbox keeps from it.
@@ -134,6 +141,9 @@ pub struct Launch {
     pub env: BTreeMap<String, String>,
     /// The lines its stdin begins with.
     pub input: Vec<String>,
+    /// The message it is given once it is ready for one, when that is not
+    /// among `input`.
+    pub first: Option<String>,
 }
 
 /// When what is sent is to reach the agent.
@@ -150,6 +160,7 @@ pub enum When {
 #[serde(rename_all = "snake_case")]
 pub enum Agent {
     Claude,
+    Codex,
 }
 
 impl Agent {
@@ -157,13 +168,14 @@ impl Agent {
     pub fn of(cli: Cli) -> Option<Self> {
         match cli {
             Cli::Claude => Some(Agent::Claude),
-            Cli::Codex => None,
+            Cli::Codex => Some(Agent::Codex),
         }
     }
 
     pub fn adapter(self) -> &'static dyn Adapter {
         match self {
             Agent::Claude => &claude::Claude,
+            Agent::Codex => &codex::Codex,
         }
     }
 }
@@ -178,14 +190,48 @@ pub trait Adapter: Send + Sync {
     /// the agent cannot do what the work needs.
     fn launch(&self, work: &Work, resume: Option<&str>) -> anyhow::Result<Launch>;
     /// Whether a conversation it was started on is kept where it can be gone
-    /// on with.
-    fn find(&self, conversation: &str) -> bool;
+    /// on with. `home` is as [`Work::home`].
+    fn find(&self, home: Option<&Path>, conversation: &str) -> bool;
     /// The line that answers a question, and nothing else: it may be written
     /// by another process than read the question. `Err` when the answer is
     /// none to what was asked.
     fn answer(&self, question: &Question, answer: &Answer) -> anyhow::Result<String>;
     /// What reads and writes the lines of one process.
     fn codec(&self) -> Box<dyn Codec>;
+    /// Whether it is to be told the tools of its servers before it starts, in
+    /// [`Work::listed`].
+    fn lists_tools_first(&self) -> bool {
+        false
+    }
+    /// Whether it asks to use a server's tool before it calls it. One that
+    /// does not has the call judged as the asking would have been.
+    fn asks_before_calling(&self) -> bool {
+        true
+    }
+    /// Whether only the versions it was made for are started: what it is
+    /// kept to rests on parts of its protocol that change between versions.
+    fn pins_its_version(&self) -> bool {
+        false
+    }
+    /// Whether it reads files only by running commands in its shell, which
+    /// it is then kept to by its own sandbox.
+    fn reads_by_shell(&self) -> bool {
+        false
+    }
+}
+
+/// Refuses to start `program` of `adapter` at a version it was not made for.
+pub(crate) async fn startable(adapter: &dyn Adapter, program: Option<&str>) -> anyhow::Result<()> {
+    if adapter.pins_its_version() {
+        let probe = adapter.probe(program).await?;
+        anyhow::ensure!(
+            probe.supported,
+            "{} is at {}, a version Famulen was not made for",
+            program.unwrap_or("the agent"),
+            probe.version
+        );
+    }
+    Ok(())
 }
 
 /// Reads what one process of an agent writes, and writes what it reads.
@@ -193,9 +239,13 @@ pub trait Codec: Send {
     /// What one line of its stdout tells. A line that cannot be read tells
     /// so; none is dropped unseen.
     fn read(&mut self, line: &str) -> Vec<Body>;
+    /// Learn of a line written to its stdin, whoever wrote it.
+    fn wrote(&mut self, _line: &str) {}
     fn send(&mut self, text: &str, when: When) -> anyhow::Result<String>;
     /// Stop the turn it is in.
     fn interrupt(&mut self) -> anyhow::Result<String>;
+    /// Another that reads on from where this one is.
+    fn snapshot(&self) -> Box<dyn Codec>;
 }
 
 /// What an agent did, in the order it did it.
@@ -216,6 +266,8 @@ pub enum Body {
     Started {
         conversation: String,
     },
+    /// It takes a message now, and not before.
+    Ready,
     Stands {
         standing: Standing,
     },
@@ -379,6 +431,24 @@ pub struct Choice {
     pub several: bool,
 }
 
+/// The choices of a question put as `AskUserQuestion` puts them, whichever
+/// agent puts it.
+fn choices(input: &Value) -> Vec<Choice> {
+    let text = |value: &Value, key: &str| value[key].as_str().unwrap_or_default().to_owned();
+    let each = |value: &Value, key: &str| value[key].as_array().cloned().unwrap_or_default();
+    each(input, "questions")
+        .iter()
+        .map(|q| Choice {
+            text: text(q, "question"),
+            options: each(q, "options")
+                .iter()
+                .map(|o| text(o, "label"))
+                .collect(),
+            several: q["multiSelect"] == true,
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Answer {
@@ -402,9 +472,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_agent_cli_is_spoken_to_through_its_own_adapter_and_one_without_is_none() {
+    fn an_agent_cli_is_spoken_to_through_its_own_adapter() {
         assert_eq!(Agent::of(Cli::Claude), Some(Agent::Claude));
-        assert_eq!(Agent::of(Cli::Codex), None);
+        assert_eq!(Agent::of(Cli::Codex), Some(Agent::Codex));
     }
 
     #[test]

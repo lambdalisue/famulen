@@ -1,7 +1,7 @@
-//! Work on code run directly: Claude Code started by Famulen itself, under an
-//! executor, in a jj workspace Famulen makes for the run in the checkout
-//! that holds the directory of the task. What needs the owner waits for their
-//! answer instead of being refused.
+//! Work on code run directly: the agent of the worker's model, started by
+//! Famulen itself, under an executor, in a jj workspace Famulen makes for the
+//! run in the checkout that holds the directory of the task. What needs the
+//! owner waits for their answer instead of being refused.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -45,9 +45,9 @@ impl Direct {
     }
 }
 
-/// What a Claude Code started in a workspace later reads as its own settings
-/// or starts as its servers, wherever below the workspace it is.
-pub(super) const UNWRITABLE_NAMES: &[&str] = &[".claude", ".mcp.json"];
+/// What an agent started in a workspace later reads as its own settings or
+/// starts as its servers, wherever below the workspace it is.
+pub(super) const UNWRITABLE_NAMES: &[&str] = &[".claude", ".mcp.json", ".codex"];
 
 /// Where the workspaces are made, below the checkout, named as Adroit's
 /// worktrees of delegated work are.
@@ -374,7 +374,7 @@ pub(super) fn fence(kept: &Kept, runs: &Path, place: &Place) -> Fence {
             place.workspace.join(".git"),
         ]
         .into_iter()
-        // What a Claude Code started there later reads as its own settings,
+        // What an agent started there later reads as its own settings,
         // and the servers it starts.
         .chain(
             [&place.workspace, &place.directory]

@@ -99,7 +99,11 @@ pub(super) fn check(adapter: &dyn Adapter, recorded: &Recorded) {
     if adapter.capabilities().sandbox < Sandbox::Whole {
         assert!(adapter.launch(&lacking, None).is_err());
     }
-    for line in adapter.launch(&Work::default(), None).unwrap().input {
+    let plain = Work {
+        home: Some(std::path::PathBuf::from("/famulen")),
+        ..Work::default()
+    };
+    for line in adapter.launch(&plain, None).unwrap().input {
         one_line(line);
     }
     // An event is the same once it was kept.

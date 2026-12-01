@@ -9,7 +9,7 @@ use super::{Completion, ModelSpec, Usage, json_in_text};
 
 /// What Codex could act with. All of it is off: the call is a plain
 /// completion over text that may come from outside.
-const FEATURES_OFF: [&str; 12] = [
+pub(crate) const FEATURES_OFF: [&str; 12] = [
     "apps",
     "code_mode_host",
     "goals",

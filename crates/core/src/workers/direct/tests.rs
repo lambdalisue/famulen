@@ -201,6 +201,7 @@ fn its_shell_writes_what_jj_and_git_keep_of_the_repository_but_nothing_the_owner
         w.join(".git"),
         w.join(".claude"),
         w.join(".mcp.json"),
+        w.join(".codex"),
     ] {
         assert!(fence.unwritable.contains(&never), "{}", never.display());
     }

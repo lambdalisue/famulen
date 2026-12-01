@@ -37,7 +37,7 @@
 | 見張り | エージェント CLI・ローカル・API | Claude（Haiku） | ふつう |
 | トリアージ | 判定 API・エージェント CLI・ローカル・API | Claude（Haiku） | 浅い |
 | 見極め | エージェント CLI・ローカル・API | Claude（Haiku） | 浅い |
-| 手代 | エージェント CLI（Famulen が話せるもの。いまは Claude Code） | Claude（Sonnet） | ふつう |
+| 手代 | エージェント CLI（Famulen が話せるもの。いまは Claude Code と、0.162 系の Codex） | Claude（Sonnet） | ふつう |
 | 取り込み | エージェント CLI・ローカル・API | なし | なし |
 | 声の聞き取り | 文字起こし | なし | なし |
 

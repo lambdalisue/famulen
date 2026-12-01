@@ -483,7 +483,9 @@ impl Sights {
             Body::Ended { reason } => Item::Ended {
                 reason: reason.clone(),
             },
-            Body::Started { .. } | Body::Stands { .. } | Body::Used { .. } => return false,
+            Body::Started { .. } | Body::Ready | Body::Stands { .. } | Body::Used { .. } => {
+                return false;
+            }
         };
         if self.put(run, &key, at, item) && matches!(event.body, Body::Said { .. }) {
             self.changed();

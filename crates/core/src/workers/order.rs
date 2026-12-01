@@ -104,8 +104,8 @@ pub enum Runner {
     /// An agent CLI session Famulen starts, with nothing but the tools and
     /// files handed to it.
     Agent,
-    /// Claude Code, started by Famulen itself to work on code in a workspace
-    /// of its own, in any checkout of jj.
+    /// The agent the work's model runs on, started by Famulen itself to work
+    /// on code in a workspace of its own, in any checkout of jj.
     Direct,
 }
 
