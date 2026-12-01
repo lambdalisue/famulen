@@ -102,13 +102,28 @@ mod system {
         }
     }
 
-    /// Nobody listens there any more.
+    /// Nobody listens there any more. One that ends while a connection to it
+    /// is still waiting to be taken in resets it.
     pub(crate) fn is_gone(error: &std::io::Error) -> bool {
         use std::io::ErrorKind;
         matches!(
             error.kind(),
-            ErrorKind::NotFound | ErrorKind::ConnectionRefused
+            ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::ConnectionReset
         )
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::io::{Error, ErrorKind};
+
+        #[test]
+        fn an_executor_that_resets_whoever_reaches_it_as_it_ends_is_gone() {
+            assert!(is_gone(&Error::from(ErrorKind::NotFound)));
+            assert!(is_gone(&Error::from(ErrorKind::ConnectionRefused)));
+            assert!(is_gone(&Error::from(ErrorKind::ConnectionReset)));
+            assert!(!is_gone(&Error::from(ErrorKind::PermissionDenied)));
+        }
     }
 }
 
