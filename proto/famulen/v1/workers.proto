@@ -344,7 +344,7 @@ message DelegatedTask {
   // waits for the owner), idle (its session ended its turn with its plan
   // unfinished) or still (it is not asked to run: its Status is not pending).
   string state = 5;
-  // Why it is unfit.
+  // Why it is unfit, or why its start failed when it is retrying.
   string why = 6;
   // Its newest run, if any.
   WorkerRun run = 7;

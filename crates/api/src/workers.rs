@@ -58,7 +58,9 @@ fn seen(r: Run, sight: &Sight) -> WorkerRun {
     }
 }
 
-fn standing(placed: Placed) -> (&'static str, String) {
+/// How a delegated task stands, and why it cannot go on as it is: why it is
+/// unfit, or why its run failed to start.
+fn standing(placed: Placed, run: Option<&Run>) -> (&'static str, String) {
     let name = match placed.standing {
         Standing::Next | Standing::Approved if placed.start => "starting",
         Standing::Next => "queued",
@@ -72,7 +74,9 @@ fn standing(placed: Placed) -> (&'static str, String) {
         Standing::Running => "running",
         Standing::Waiting => "waiting",
         Standing::Idle => "idle",
-        Standing::Retrying => "retrying",
+        Standing::Retrying => {
+            return ("retrying", run.map(|r| r.note.clone()).unwrap_or_default());
+        }
         Standing::Unreachable => "unreachable",
         Standing::Still => "still",
     };
@@ -363,7 +367,7 @@ impl WorkerService for Api {
                 let runner = Order::of(&q.task, &q.code)
                     .map(|o| o.runner.as_str().to_owned())
                     .unwrap_or_default();
-                let (state, why) = standing(q.placed);
+                let (state, why) = standing(q.placed, q.run.as_ref());
                 let run = q
                     .run
                     .map(|r| {
