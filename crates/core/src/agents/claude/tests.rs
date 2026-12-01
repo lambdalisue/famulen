@@ -289,11 +289,11 @@ async fn it_is_asked_of_its_version_and_login_alone() {
     )
     .unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let probe = Claude.probe(program.to_str()).await.unwrap();
+    let probe = Claude.probe(program.to_str(), None).await.unwrap();
     assert_eq!(probe.version, "2.1.331");
     assert!(probe.supported);
     assert_eq!(probe.logged_in, Some(false));
-    assert!(Claude.probe(Some("/nowhere/claude")).await.is_err());
+    assert!(Claude.probe(Some("/nowhere/claude"), None).await.is_err());
 }
 
 /// What a real Claude Code lets a shell command reach, told by the command

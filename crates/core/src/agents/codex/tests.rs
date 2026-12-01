@@ -97,10 +97,12 @@ fn it_is_started_as_a_server_on_its_stdio_with_a_home_of_famulens_own() {
     assert_eq!(configs["model_reasoning_effort"].as_str(), Some("high"));
     assert_eq!(configs["features.hooks"].as_bool(), Some(false));
     assert_eq!(configs["features.plugins"].as_bool(), Some(false));
-    assert!(
-        !configs.contains_key("features.shell_tool"),
-        "its shell is how it runs commands, each asked of Famulen"
-    );
+    for feature in ["shell_tool", "code_mode_host"] {
+        assert!(
+            !configs.contains_key(&format!("features.{feature}")),
+            "{feature}: 0.162 runs no command without it, and each command is asked of Famulen"
+        );
+    }
 }
 
 #[test]
@@ -174,6 +176,50 @@ fn a_workdir_inside_a_place_not_to_be_written_is_not_written() {
     assert!(
         files.values().all(|v| v.as_str() != Some("write")),
         "{files:?}"
+    );
+}
+
+#[test]
+fn the_git_directory_a_workspace_points_to_is_written_only_inside_what_may_be_written() {
+    let dir = crate::notebook::testing::TempDir::new("codex-gitdir");
+    let checkout = dir.path().canonicalize().unwrap();
+    let (workspace, outside) = (checkout.join("ws"), checkout.join("outside"));
+    let gitdir = checkout.join(".git/worktrees/ws");
+    for made in [&workspace, &outside, &gitdir] {
+        std::fs::create_dir_all(made).unwrap();
+    }
+    std::fs::write(workspace.join(".git"), "gitdir: ../.git/worktrees/ws\n").unwrap();
+    std::fs::write(outside.join(".git"), "gitdir: ../.git/worktrees/ws\n").unwrap();
+    let access = |writable: Vec<PathBuf>, unwritable: Vec<PathBuf>| {
+        let work = Work {
+            workdir: workspace.clone(),
+            fence: Fence {
+                writable,
+                unwritable,
+                ..Fence::default()
+            },
+            ..work()
+        };
+        let configs = configs(&Codex.launch(&work, None).unwrap().args);
+        configs["permissions"]["famulen"]["filesystem"]
+            .get(gitdir.display().to_string().as_str())
+            .and_then(|v| v.as_str())
+            .map(str::to_owned)
+    };
+    assert_eq!(
+        access(vec![checkout.join(".git")], Vec::new()).as_deref(),
+        Some("write"),
+        "Codex keeps it from being written, even inside what is written, unless named"
+    );
+    assert_eq!(
+        access(Vec::new(), Vec::new()),
+        None,
+        "not written unless already"
+    );
+    assert_eq!(
+        access(vec![checkout.join(".git")], vec![gitdir.clone()]).as_deref(),
+        Some("read"),
+        "nor where it may not be"
     );
 }
 
@@ -845,24 +891,56 @@ fn versions_it_was_not_made_for_are_told_apart() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn it_is_asked_of_its_version_alone_since_its_login_is_kept_in_famulens_home() {
+async fn its_login_is_asked_of_famulens_home_not_the_owners() {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = crate::notebook::testing::TempDir::new("codex-probe");
     let program = dir.path().join("codex");
     std::fs::write(
         &program,
-        "#!/bin/sh\ncase \"$1 $2\" in '--version ') echo 'codex-cli 0.162.1';; 'login status') echo 'Not logged in' >&2; exit 1;; *) exit 2;; esac\n",
+        format!(
+            "#!/bin/sh\ncase \"$1 $2\" in '--version ') echo 'codex-cli 0.162.1';; 'login status') echo \"$CODEX_HOME\" > {}/asked; [ -f \"$CODEX_HOME/auth.json\" ] || exit 1;; *) exit 2;; esac\n",
+            dir.path().display()
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let probe = Codex.probe(program.to_str()).await.unwrap();
-    assert_eq!(probe.version, "0.162.1");
-    assert!(probe.supported);
+    let home = dir.path().join("data");
+
+    let unknown = Codex.probe(program.to_str(), None).await.unwrap();
+    assert_eq!(unknown.version, "0.162.1");
+    assert!(unknown.supported);
     assert_eq!(
-        probe.logged_in, None,
+        unknown.logged_in, None,
         "the login it would see is the owner's, not Famulen's"
     );
-    assert!(Codex.probe(Some("/nowhere/codex")).await.is_err());
+    assert!(!dir.path().join("asked").exists());
+
+    assert_eq!(
+        Codex
+            .probe(program.to_str(), Some(&home))
+            .await
+            .unwrap()
+            .logged_in,
+        Some(false)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("asked"))
+            .unwrap()
+            .trim(),
+        home.join("codex").display().to_string()
+    );
+    std::fs::create_dir_all(home.join("codex")).unwrap();
+    std::fs::write(home.join("codex/auth.json"), "{}").unwrap();
+    assert_eq!(
+        Codex
+            .probe(program.to_str(), Some(&home))
+            .await
+            .unwrap()
+            .logged_in,
+        Some(true)
+    );
+
+    assert!(Codex.probe(Some("/nowhere/codex"), None).await.is_err());
 }
 
 #[test]
@@ -896,17 +974,45 @@ async fn it_is_not_started_at_a_version_it_was_not_made_for() {
     };
     let (made_for, newer) = (codex("0.162.4"), codex("0.163.0"));
     assert!(
-        super::super::startable(&Codex, Some(&made_for))
+        super::super::startable(&Codex, Some(&made_for), None)
             .await
             .is_ok()
     );
-    let refused = super::super::startable(&Codex, Some(&newer))
+    let refused = super::super::startable(&Codex, Some(&newer), None)
         .await
         .unwrap_err();
     assert!(refused.to_string().contains("0.163.0"), "{refused:#}");
     assert!(
-        super::super::startable(&Codex, Some("/nowhere/codex"))
+        super::super::startable(&Codex, Some("/nowhere/codex"), None)
             .await
             .is_err()
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn it_is_not_started_without_a_login_in_famulens_home_and_tells_how_to_log_in() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = crate::notebook::testing::TempDir::new("codex-login");
+    let program = dir.path().join("codex");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\ncase \"$1 $2\" in '--version ') echo 'codex-cli 0.162.1';; 'login status') [ -f \"$CODEX_HOME/auth.json\" ] || exit 1;; *) exit 2;; esac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = dir.path().join("data");
+    let startable = || super::super::startable(&Codex, program.to_str(), Some(&home));
+
+    let refused = startable().await.unwrap_err().to_string();
+    assert!(
+        refused.contains(&format!(
+            "CODEX_HOME={} codex login",
+            home.join("codex").display()
+        )),
+        "{refused}"
+    );
+    std::fs::create_dir_all(home.join("codex")).unwrap();
+    std::fs::write(home.join("codex/auth.json"), "{}").unwrap();
+    assert!(startable().await.is_ok());
 }

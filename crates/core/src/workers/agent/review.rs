@@ -79,7 +79,12 @@ pub(in crate::workers) async fn review(
     message: String,
 ) -> anyhow::Result<String> {
     let (work, agent, spec) = review_work(app, place, message)?;
-    crate::agents::startable(agent.adapter(), work.program.as_deref()).await?;
+    crate::agents::startable(
+        agent.adapter(),
+        work.program.as_deref(),
+        work.home.as_deref(),
+    )
+    .await?;
     let mut launch = agent.adapter().launch(&work, None)?;
     let first = launch.first.take();
     forget_review(app, run).await?;

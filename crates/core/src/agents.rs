@@ -184,8 +184,18 @@ impl Agent {
 pub trait Adapter: Send + Sync {
     /// What it can do, whichever version is installed.
     fn capabilities(&self) -> Capabilities;
-    /// Ask the installed program of itself. No credential is read.
-    fn probe<'a>(&'a self, program: Option<&'a str>) -> BoxFuture<'a, anyhow::Result<Probe>>;
+    /// Ask the installed program of itself. No credential is read. `home` is
+    /// as [`Work::home`]: one that keeps its login there tells whether it is
+    /// logged in there.
+    fn probe<'a>(
+        &'a self,
+        program: Option<&'a str>,
+        home: Option<&'a Path>,
+    ) -> BoxFuture<'a, anyhow::Result<Probe>>;
+    /// What the owner does to log it in where Famulen starts it.
+    fn how_to_log_in(&self, _home: Option<&Path>) -> String {
+        "log it in".into()
+    }
     /// How `work` is started, or a conversation gone on with. It fails when
     /// the agent cannot do what the work needs.
     fn launch(&self, work: &Work, resume: Option<&str>) -> anyhow::Result<Launch>;
@@ -220,15 +230,26 @@ pub trait Adapter: Send + Sync {
     }
 }
 
-/// Refuses to start `program` of `adapter` at a version it was not made for.
-pub(crate) async fn startable(adapter: &dyn Adapter, program: Option<&str>) -> anyhow::Result<()> {
+/// Refuses to start `program` of `adapter` at a version it was not made for,
+/// or where it is not logged in. `home` is as [`Work::home`].
+pub(crate) async fn startable(
+    adapter: &dyn Adapter,
+    program: Option<&str>,
+    home: Option<&Path>,
+) -> anyhow::Result<()> {
     if adapter.pins_its_version() {
-        let probe = adapter.probe(program).await?;
+        let probe = adapter.probe(program, home).await?;
         anyhow::ensure!(
             probe.supported,
             "{} is at {}, a version Famulen was not made for",
             program.unwrap_or("the agent"),
             probe.version
+        );
+        anyhow::ensure!(
+            probe.logged_in != Some(false),
+            "{} is not logged in where Famulen starts it: {}",
+            program.unwrap_or("the agent"),
+            adapter.how_to_log_in(home)
         );
     }
     Ok(())
