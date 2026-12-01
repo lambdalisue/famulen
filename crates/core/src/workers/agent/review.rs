@@ -23,6 +23,16 @@ fn reading_only(mut fence: Fence, workspace: &Path) -> Fence {
     fence
 }
 
+/// What a reviewer is handed: the shell only to one that cannot read without
+/// it, whose shell is kept by the same fence as the rest of the review.
+fn review_tools(adapter: &dyn crate::agents::Adapter) -> Vec<String> {
+    let mut tools: Vec<String> = REVIEW_TOOLS.iter().map(|t| (*t).to_owned()).collect();
+    if adapter.reads_by_shell() {
+        tools.push("Bash".to_owned());
+    }
+    tools
+}
+
 /// How the review is started: nothing of the repository is to be written.
 fn review_work(
     app: &App,
@@ -46,7 +56,7 @@ fn review_work(
         effort,
         instructions: REVIEW_PROMPT.to_owned(),
         message,
-        tools: REVIEW_TOOLS.iter().map(|t| (*t).to_owned()).collect(),
+        tools: review_tools(agent.adapter()),
         withheld: LAUNCHERS.iter().map(|t| (*t).to_owned()).collect(),
         servers: Vec::new(),
         workdir: place.directory.clone(),
@@ -54,6 +64,8 @@ fn review_work(
         needs: needs(),
         parts: false,
         conversation: None,
+        listed: Vec::new(),
+        home: app.workers.home.clone(),
     };
     Ok((work, agent, spec))
 }
@@ -67,7 +79,9 @@ pub(in crate::workers) async fn review(
     message: String,
 ) -> anyhow::Result<String> {
     let (work, agent, spec) = review_work(app, place, message)?;
-    let launch = agent.adapter().launch(&work, None)?;
+    crate::agents::startable(agent.adapter(), work.program.as_deref()).await?;
+    let mut launch = agent.adapter().launch(&work, None)?;
+    let first = launch.first.take();
     forget_review(app, run).await?;
     let start = Start {
         program: launch.program,
@@ -92,7 +106,7 @@ pub(in crate::workers) async fn review(
         Some(&place.workspace),
         &app.workers.kept,
     );
-    let ended = read(app, run, agent, &spec, &executor, &bounds).await;
+    let ended = read(app, run, agent, &spec, &executor, &bounds, first).await;
     forget_review(app, run).await.ok();
     ended
 }
@@ -104,6 +118,7 @@ async fn read(
     spec: &ModelSpec,
     executor: &Executor,
     bounds: &Bounds,
+    first: Option<String>,
 ) -> anyhow::Result<String> {
     let adapter = agent.adapter();
     let mut codec = adapter.codec();
@@ -112,6 +127,9 @@ async fn read(
         calls: 1,
         ..Usage::default()
     };
+    // Counted by the conversation when not by the turn: the last count is
+    // all of it so far.
+    let mut by_turn = false;
     let ended = loop {
         let record = match records.next().await? {
             Next::Record(record) => record,
@@ -136,12 +154,16 @@ async fn read(
                         .write(format!("{ANSWER}{}", record.seq), line)
                         .await?;
                 }
+                Body::Ready => {
+                    if let Some(first) = &first {
+                        let line = codec.send(first, When::Between)?;
+                        executor.write(TOLD_FIRST, line).await?;
+                    }
+                }
                 Body::Used {
-                    of: Counted::Turn,
-                    input,
-                    output,
-                    ..
-                } => {
+                    of, input, output, ..
+                } if matches!(of, Counted::Turn) || !by_turn => {
+                    by_turn |= matches!(of, Counted::Turn);
                     used.input_tokens = Some(input);
                     used.output_tokens = Some(output);
                 }
@@ -178,5 +200,11 @@ mod tests {
         assert_eq!(kept.sealed, [PathBuf::from("/keys")]);
         assert_eq!(kept.unwritable, [PathBuf::from("/work")]);
         assert!(kept.writable.is_empty());
+    }
+
+    #[test]
+    fn a_reviewer_that_reads_by_the_shell_is_handed_it_and_no_other_is() {
+        assert!(review_tools(&crate::agents::codex::Codex).contains(&"Bash".to_owned()));
+        assert!(!review_tools(&crate::agents::claude::Claude).contains(&"Bash".to_owned()));
     }
 }

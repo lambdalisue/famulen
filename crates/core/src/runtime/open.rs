@@ -163,6 +163,7 @@ fn sealed_from_workers(config: &Config, dir: &std::path::Path) -> anyhow::Result
     let mut places = sealed_places_from(config, dir);
     places.push(config.notebook_dir());
     places.push(config.workdir());
+    places.push(config.codex_home());
     places.extend(config.workers_sealed.iter().cloned());
     if let Some(home) = crate::sealed::home() {
         places.extend(credentials_in(&home, |name| std::env::var(name).ok()));
@@ -284,6 +285,7 @@ fn open_app_on(config: &Config, store: Store) -> anyhow::Result<App> {
             executors(config, &store)?,
             kept_from_workers(config)?,
         )
+        .with_home(config.data_dir.clone())
         .with_finishing(config.workers_finishing.clone()),
         lookout: lookout.clone(),
         triage: crate::triage::Triage::new(store.clone()),

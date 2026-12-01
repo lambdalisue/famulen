@@ -8,8 +8,8 @@ use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
 use super::{
-    Adapter, Answer, Ask, Body, By, Capabilities, Capability, Choice, Codec, Counted, Launch,
-    Means, PlanStep, Probe, Question, Sandbox, Standing, When, Work,
+    Adapter, Answer, Ask, Body, By, Capabilities, Capability, Codec, Counted, Launch, Means,
+    PlanStep, Probe, Question, Sandbox, Standing, When, Work,
 };
 use crate::claude::protocol::{self, ControlRequest, Inbound};
 use crate::claude::session::sandbox_settings;
@@ -94,10 +94,11 @@ impl Adapter for Claude {
                 protocol::initialize_request("famulen-init").to_string(),
                 protocol::user_message(&work.message).to_string(),
             ],
+            first: None,
         })
     }
 
-    fn find(&self, conversation: &str) -> bool {
+    fn find(&self, _home: Option<&std::path::Path>, conversation: &str) -> bool {
         let dir = crate::claude::skills::claude_dir(|name| match name {
             "HOME" => Some(crate::sealed::home()?.display().to_string()),
             _ => std::env::var(name).ok(),
@@ -232,7 +233,7 @@ fn args(work: &Work, resume: Option<&str>) -> Vec<String> {
     args
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Lines {
     standing: Option<Standing>,
     interrupts: u64,
@@ -313,6 +314,10 @@ impl Codec for Lines {
             "request": { "subtype": "interrupt" },
         })
         .to_string())
+    }
+
+    fn snapshot(&self) -> Box<dyn Codec> {
+        Box::new(self.clone())
     }
 }
 
@@ -436,13 +441,7 @@ fn question(id: String, request: ControlRequest) -> Question {
 fn means(tool: &str, input: &Value) -> Means {
     match tool {
         "AskUserQuestion" => Means::Choose {
-            choices: each(input, "questions")
-                .map(|q| Choice {
-                    text: text(q, "question"),
-                    options: each(q, "options").map(|o| text(o, "label")).collect(),
-                    several: q["multiSelect"] == true,
-                })
-                .collect(),
+            choices: super::choices(input),
         },
         "ExitPlanMode" => Means::Plan {
             text: text(input, "plan"),

@@ -76,6 +76,10 @@ const GO_ON: &str = "go-on:";
 const ANSWERED: &str = "answered:";
 /// The tool an agent asks its user with.
 const ASKS_USER: &str = "AskUserQuestion";
+/// The key of the line of what an agent is told first.
+const TOLD_FIRST: &str = "first";
+/// How long what was kept of a run is waited for before it is taken as none.
+const CATCH_UP: Duration = Duration::from_secs(5);
 
 /// What an agent must be able to do to be a worker: be asked of every call,
 /// and kept in its shell from what is sealed.
@@ -134,6 +138,9 @@ struct Meta {
     agent: Agent,
     /// What it is counted as, whatever is assigned by then.
     model: ModelSpec,
+    /// What it is told first, once it is ready for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first: Option<String>,
 }
 
 /// How this program is started as an executor.
@@ -391,7 +398,9 @@ pub(super) async fn tell(app: &App, run: i64, text: &str) -> anyhow::Result<()> 
         matches!(executor.standing().await?, Standing::Working),
         "the agent is not at work"
     );
-    let line = ran_on(app, run)?.adapter().codec().send(text, When::Now)?;
+    let line = caught_up(&executor, ran_on(app, run)?)
+        .await?
+        .send(text, When::Now)?;
     let now = chrono::Utc::now();
     let key = format!("tell:{}", now.timestamp_nanos_opt().unwrap_or_default());
     executor.write(&key, &line).await?;
@@ -407,7 +416,8 @@ pub(super) async fn stop_direct(app: &App, run: i64, ended: bool) -> anyhow::Res
     let told_at = chrono::Utc::now().timestamp_millis();
     let agent = ran_on(app, run)?;
     if !ended
-        && let Ok(line) = agent.adapter().codec().interrupt()
+        && let Ok(mut codec) = caught_up(&executor, agent).await
+        && let Ok(line) = codec.interrupt()
         && executor.write("interrupt", &line).await.is_ok()
     {
         // What it did before is read through first, however long that takes;
@@ -440,6 +450,30 @@ pub(super) async fn stop_direct(app: &App, run: i64, ended: bool) -> anyhow::Res
     }
     executor.stop(STOP_GRACE).await.ok();
     clear(app, run).await
+}
+
+/// A codec that has read all its agent wrote and was written so far: what
+/// is written to the agent may name what only that tells, such as the
+/// conversation and the turn under way.
+async fn caught_up(executor: &Executor, agent: Agent) -> anyhow::Result<Box<dyn Codec>> {
+    let mut records = executor.attach(0);
+    let mut codec = agent.adapter().codec();
+    while !records.caught_up() {
+        // Nothing was kept yet: there is nothing to read.
+        let Ok(next) = tokio::time::timeout(CATCH_UP, records.next()).await else {
+            break;
+        };
+        let Next::Record(record) = next? else { break };
+        match record.what {
+            What::Start { .. } => codec = agent.adapter().codec(),
+            What::Out { line } => {
+                codec.read(&line);
+            }
+            What::In { line, .. } => codec.wrote(&line),
+            _ => {}
+        }
+    }
+    Ok(codec)
 }
 
 /// The run of the same task just before `run`, when it was cut off.
@@ -703,7 +737,9 @@ impl Job {
             .state(direct::conversation_key(run.id))?
             .context("its conversation was not kept")?;
         anyhow::ensure!(
-            ran_on(app, run.id)?.adapter().find(&conversation),
+            ran_on(app, run.id)?
+                .adapter()
+                .find(app.workers.home.as_deref(), &conversation),
             "its conversation {conversation} is not kept by the agent"
         );
         let resumed: u32 = app
@@ -753,10 +789,14 @@ impl Job {
                 "its conversation is kept by {was:?}, and the worker runs on {agent:?} now"
             );
         }
-        let work = Work {
+        let mut work = Work {
             conversation,
             ..self.as_work(message.to_owned(), Some(program), model, effort)
         };
+        crate::agents::startable(agent.adapter(), work.program.as_deref()).await?;
+        if agent.adapter().lists_tools_first() {
+            work.listed = self.listed(&work.servers).await;
+        }
         let launch = agent.adapter().launch(&work, resume)?;
         let start = Start {
             program: launch.program,
@@ -773,6 +813,7 @@ impl Job {
             meta: serde_json::to_value(Meta {
                 agent,
                 model: spec.clone(),
+                first: launch.first,
             })?,
         };
         app.store.clear_state(counted_key(self.run))?;
@@ -841,7 +882,24 @@ impl Job {
             needs,
             parts: true,
             conversation: None,
+            listed: Vec::new(),
+            home: self.app.workers.home.clone(),
         }
+    }
+
+    /// The tools of each server, as handed over, for an agent that is told
+    /// of them when it is started.
+    async fn listed(&self, servers: &[String]) -> Vec<(String, Value)> {
+        let list = json!({ "jsonrpc": "2.0", "id": "famulen-list", "method": "tools/list" });
+        let mut listed = Vec::new();
+        for server in servers {
+            if let Some(mut response) = self.serve(server, &list).await
+                && let Some(tools) = response.pointer_mut("/result/tools")
+            {
+                listed.push((server.clone(), tools.take()));
+            }
+        }
+        listed
     }
 
     /// Whether it waits on the owner.
@@ -1628,6 +1686,7 @@ impl Tally {
 struct Reader {
     agent: Agent,
     codec: Box<dyn Codec>,
+    first: Option<String>,
     tally: Tally,
 }
 
@@ -1724,6 +1783,20 @@ async fn follow(job: &Arc<Job>) -> Finish {
                         Body::Warned { what } => {
                             tracing::debug!(run = job.run, %what, "a worker");
                         }
+                        Body::Ready => {
+                            if let Some(first) = &reader.first {
+                                match reader.codec.send(first, When::Between) {
+                                    Ok(line) => {
+                                        let job = job.clone();
+                                        calls.spawn(async move {
+                                            job.insist(|| job.executor.write(TOLD_FIRST, &line))
+                                                .await;
+                                        });
+                                    }
+                                    Err(error) => return Finish::Failed(format!("{error:#}")),
+                                }
+                            }
+                        }
                         Body::TurnEnded { ok: false, text } if job.direct => {
                             turned = true;
                             let key = format!("{GO_ON}{}", record.seq);
@@ -1769,7 +1842,10 @@ async fn follow(job: &Arc<Job>) -> Finish {
                 }
             }
             What::Err { line } => tracing::info!(run = job.run, %line, "a worker"),
-            What::In { key, .. } => {
+            What::In { key, line } => {
+                if let Some(reader) = &mut reader {
+                    reader.codec.wrote(&line);
+                }
                 if let Some(at) = key.strip_prefix(ANSWER) {
                     asked.retain(|(asked_at, _)| asked_at != at);
                 }
@@ -1815,10 +1891,10 @@ async fn follow(job: &Arc<Job>) -> Finish {
                 return finish;
             }
             if let Some((key, tickets)) = waiting.take() {
-                let (job, agent) = (job.clone(), reader.agent);
+                let (job, mut codec) = (job.clone(), reader.codec.snapshot());
                 calls.spawn(async move {
                     let told = job.answers(&key, &tickets).await;
-                    match agent.adapter().codec().send(&told, When::Between) {
+                    match codec.send(&told, When::Between) {
                         Ok(line) => {
                             job.insist(|| job.executor.write(&key, &line)).await;
                         }
@@ -1867,6 +1943,7 @@ impl Reader {
         Ok(Self {
             agent: meta.agent,
             codec: meta.agent.adapter().codec(),
+            first: meta.first,
             tally,
         })
     }
@@ -1895,7 +1972,21 @@ async fn answer(job: Arc<Job>, agent: Agent, start: i64, at: String, question: Q
             job.reading_web(tool, answer)
         }
         Ask::Server { server, message } => {
-            let response = if message["method"] == "tools/call" {
+            let calls = message["method"] == "tools/call";
+            let refused = if calls && !agent.adapter().asks_before_calling() {
+                let name = message.pointer("/params/name").and_then(Value::as_str);
+                let arguments = message.pointer("/params/arguments").unwrap_or(&Value::Null);
+                let tool = format!("mcp__{server}__{}", name.unwrap_or_default());
+                match job.permit(&tool, arguments).await {
+                    Answer::Refuse { why } => Some(why),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let response = if let Some(why) = refused {
+                Some(failed(message, &why))
+            } else if calls {
                 // A call reaches the outside once at most: one taken by a
                 // Famulen that went away is not made again.
                 let key = format!("{TAKEN}{at}");

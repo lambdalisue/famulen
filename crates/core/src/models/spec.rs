@@ -275,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_serves_every_role_an_agent_cli_can_but_the_secretary_and_the_worker() {
+    fn codex_serves_every_role_an_agent_cli_can_but_the_secretary() {
         let codex = ModelSpec {
             cli: Cli::Codex,
             ..spec(ModelKind::AgentCli)
@@ -283,8 +283,7 @@ mod tests {
         for role in Role::ALL {
             assert_eq!(
                 role.accepts(&codex),
-                !matches!(role, Role::Secretary | Role::Worker)
-                    && role.allowed_kinds().contains(&ModelKind::AgentCli),
+                role != Role::Secretary && role.allowed_kinds().contains(&ModelKind::AgentCli),
                 "{role:?}"
             );
         }

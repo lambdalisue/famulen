@@ -359,6 +359,12 @@ impl Config {
         self.data_dir.join("gateway")
     }
 
+    /// Where Codex keeps the login and the conversations of Famulen's own
+    /// work.
+    pub fn codex_home(&self) -> PathBuf {
+        self.data_dir.join("codex")
+    }
+
     /// The directory Claude Code runs in.
     pub fn workdir(&self) -> PathBuf {
         self.data_dir.join("workspace")

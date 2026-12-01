@@ -26,6 +26,16 @@ Slack のアプリに上げるアイコンは [brand/](../../brand/README.md) �
 
 秘書は Claude Code として動く。コンテナの中では対話でログインできないので、ログイン済みのマシンで `claude setup-token` を実行し、出てきたトークンを `.env` の `CLAUDE_CODE_OAUTH_TOKEN` に入れる。コンテナの `/home/node/.claude` はボリュームに残るので、Claude Code の設定は起動し直しても消えない。
 
+## Codex
+
+手代や直接の仕事を Codex で動かすときは、Famulen のデータの置き場所（`FAMULEN_DATA_DIR`）の下の `codex` に一度ログインしておく。主人がふだん使う Codex のログインや設定は使わない。コンテナの像には Codex を入れていないので、Codex を使えるのは Famulen を Codex の入ったマシンで直に動かすときだけ。
+
+```sh
+CODEX_HOME=<データの置き場所>/codex codex login
+```
+
+Famulen が話せる Codex の版は決まっている（[モデル](../spec/models.md)）。
+
 ## 起動
 
 リポジトリの直下で、本体とコンソールを Docker Compose で起動する。`.env` を変えたときも、同じコマンドで入れ替わる。

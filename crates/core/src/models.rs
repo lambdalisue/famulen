@@ -1,7 +1,7 @@
 //! Calling registered models for roles other than the secretary.
 
 mod agent_cli;
-mod codex;
+pub(crate) mod codex;
 mod discovery;
 #[cfg(test)]
 mod fake_cli;

@@ -111,6 +111,9 @@ pub struct Workers {
     pub sights: Sights,
     /// Where an agent works, one directory for each run.
     pub(crate) dir: PathBuf,
+    /// Famulen's own data directory, where an agent that needs a home of
+    /// its own keeps it.
+    pub(crate) home: Option<PathBuf>,
     /// The processes agents run under, each named by its run.
     pub(crate) executors: Executors,
     pub(crate) kept: Kept,
@@ -135,6 +138,7 @@ impl Workers {
             runs: Runs::new(store.clone()),
             sights: Sights::new(store),
             dir,
+            home: None,
             executors,
             kept,
             direct: Direct::new(),
@@ -144,6 +148,14 @@ impl Workers {
             closed: Arc::default(),
             tidying: Arc::default(),
             answering: Arc::default(),
+        }
+    }
+
+    /// Keep the homes of agents in `home`, Famulen's own data directory.
+    pub fn with_home(self, home: PathBuf) -> Self {
+        Self {
+            home: Some(home),
+            ..self
         }
     }
 
