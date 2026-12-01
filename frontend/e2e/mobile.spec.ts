@@ -254,6 +254,18 @@ test("the task page's floating button opens the dialog that adds a task", async 
   await expect(detail(page).getByLabel("題名")).toHaveValue("スマホで足す");
 });
 
+test("a task is called off on its page and taken up again on a phone", async ({ page, request }) => {
+  const t = await record(request, "tasks", "スマホで取り消す手配");
+  await visit(page, `/tasks?id=${t.id}`, /^タスク/);
+  const off = detail(page).getByRole("button", { name: "やめる", exact: true });
+  await expect(off).toBeVisible();
+  expect(await whollyOnScreen(page, off)).toBe(true);
+  await off.click();
+  await expect(detail(page).getByRole("button", { name: "まだに戻す" })).toBeVisible();
+  await detail(page).getByRole("button", { name: "まだに戻す" }).click();
+  await expect(off).toBeVisible();
+});
+
 test("the vault opens from the settings menu and takes a secret on the page, not through the chat", async ({ page }) => {
   await visit(page, "/settings/menu", "設定");
   await page.getByRole("link", { name: "金庫" }).click();

@@ -64,6 +64,25 @@ test("the owner delegates a task on its page, sees what is missing, and cancels 
   await settle(request, false);
 });
 
+test("calling off a delegated task from its page calls off the delegation with it", async ({ page, request }) => {
+  await settle(request, true);
+  const t = await call<{ id: string }>(request, "WorkerService", "DelegateTask", {
+    title: "要らなくなった委託",
+    request: "棚の寸法を調べて書く。",
+    runner: "agent",
+  });
+  await visit(page, `/tasks?id=${t.id}`, "タスク · 要らなくなった委託");
+  await expect(detail(page).getByRole("region", { name: "委託の様子" })).toContainText("一時停止中");
+
+  await detail(page).getByRole("button", { name: "やめる", exact: true }).click();
+  await agree(page, "委託をやめる");
+  await expect(toast(page)).toHaveText("やめた");
+  await expect(detail(page).getByRole("button", { name: "まだに戻す" })).toBeVisible();
+  await visit(page, "/tasks?tab=delegated", "タスク · 委託");
+  await expect(queued(page, "要らなくなった委託")).toHaveCount(0);
+  await settle(request, false);
+});
+
 test("what keeps a delegated task from starting is told, and none has a place while a slot is free", async ({ page, request }) => {
   await settle(request, false);
   const first = await record(request, "tasks", "先に済ませる仕事", {});

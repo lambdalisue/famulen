@@ -45,7 +45,8 @@ import RunMore, { RunStage } from "./RunMore";
 import { ProgressLine, RunSteps } from "./RunProgress";
 
 const retry = (id: string) => act(() => api.workers.retryDelegated({ id }), "並びに戻した");
-const cancel = (id: string, title: string) =>
+/** Call off a delegated task, and the run it has, once the owner agrees. */
+export const cancel = (id: string, title: string) =>
   whenConfirmed(
     `「${title}」の委託をやめる`,
     "委託をやめる",

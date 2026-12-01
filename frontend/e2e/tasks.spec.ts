@@ -44,6 +44,24 @@ test("finishing a task moves it under 済, and undoing brings it back", async ({
   await expect(group(page, "いつか").getByText("電池を買う")).toBeVisible();
 });
 
+test("a task no longer needed is called off beside 済にする, told apart from done, and taken up again", async ({ page, request }) => {
+  const t = await record(request, "tasks", "要らなくなった手配");
+  await visit(page, `/tasks?id=${t.id}`, "タスク · 要らなくなった手配");
+
+  await expect(detail(page).getByRole("button", { name: "済にする" })).toBeVisible();
+  await detail(page).getByRole("button", { name: "やめる", exact: true }).click();
+  await expect(toast(page)).toHaveText("やめた");
+  await expect(field(page, "状態")).toContainText("やめた");
+  await expect(detail(page).getByRole("button", { name: "やめる", exact: true })).toHaveCount(0);
+  await page.getByRole("heading", { name: "済", exact: true }).click();
+  await expect(group(page, "済").getByText("要らなくなった手配")).toBeVisible();
+
+  await detail(page).getByRole("button", { name: "まだに戻す" }).click();
+  await expect(toast(page)).toHaveText("戻した");
+  await expect(field(page, "状態")).toContainText("まだ");
+  await expect(detail(page).getByRole("button", { name: "やめる", exact: true })).toBeVisible();
+});
+
 test("handing a task to the secretary labels it with the secretary, and taking it back labels it あなた", async ({ page, request }) => {
   await record(request, "tasks", "会議室を取る");
   await visit(page, "/tasks", "タスク");
