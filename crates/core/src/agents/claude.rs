@@ -49,7 +49,11 @@ impl Adapter for Claude {
         }
     }
 
-    fn probe<'a>(&'a self, program: Option<&'a str>) -> BoxFuture<'a, anyhow::Result<Probe>> {
+    fn probe<'a>(
+        &'a self,
+        program: Option<&'a str>,
+        _home: Option<&'a std::path::Path>,
+    ) -> BoxFuture<'a, anyhow::Result<Probe>> {
         Box::pin(async move {
             let program = program.unwrap_or(PROGRAM);
             let ask = |args: &'static [&'static str]| {

@@ -137,15 +137,19 @@ async fn work_run_directly_waits_for_the_owner_in_a_workspace_of_its_own_and_end
     ));
     assert!(workspace.join(".jj").is_dir(), "{}", read(&dir, "jj.log"));
     assert_eq!(read(&dir, "cwd").trim(), workspace.display().to_string());
-    let conversation = app
-        .store
-        .state(crate::workers::direct::conversation_key(run.id))
-        .unwrap()
-        .expect("kept before it was started");
     assert!(
-        read(&dir, "args").contains(&format!("--session-id {conversation}")),
+        read(&dir, "args").contains("--session-id "),
         "{}",
         read(&dir, "args")
+    );
+    assert_eq!(
+        app.store
+            .state(crate::workers::direct::conversation_key(run.id))
+            .unwrap()
+            .as_deref(),
+        Some("c1"),
+        "the conversation is gone on with by the id the agent gave it, \
+         which an agent that names its own differs from the one chosen"
     );
     assert_eq!(
         crate::workers::agent::ran_on(&app, run.id).unwrap(),
@@ -306,13 +310,72 @@ pub(super) fn made_repository(root: &std::path::Path) -> std::path::PathBuf {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "runs a real Claude Code with the owner's login"]
 async fn live_direct_work_on_code_runs_to_its_end() {
-    let home = crate::sealed::home().unwrap();
-    let root = home.join(format!(".famulen-live-direct-{}", std::process::id()));
-    let checkout = made_repository(&root);
-
     let dir = TempDir::new("live-direct");
     let mut app = crate::runtime::testing::app(dir.path());
     app.workers = app.workers.clone().with_direct(fenced());
+    runs_to_its_end(app, "direct").await;
+}
+
+/// [`live_direct_work_on_code_runs_to_its_end`] with a real Codex as the
+/// worker, in a home of Famulen's own whose login is copied from
+/// `FAMULEN_LIVE_CODEX_HOME`, a home logged in only for this:
+///
+/// ```sh
+/// CODEX_HOME=<a new directory> codex login
+/// FAMULEN_LIVE_CODEX_HOME=<that directory> \
+///   cargo test -p famulen-core --lib live_codex -- --ignored --nocapture
+/// ```
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs a real Codex with a login made for it"]
+async fn live_codex_does_work_on_code_to_its_end() {
+    let logged_in = std::path::PathBuf::from(
+        std::env::var("FAMULEN_LIVE_CODEX_HOME").expect("a Codex home logged in for this"),
+    );
+    let dir = TempDir::new("live-codex");
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(data.join("codex")).unwrap();
+    std::fs::copy(logged_in.join("auth.json"), data.join("codex/auth.json")).unwrap();
+    let mut app = crate::runtime::testing::app(dir.path());
+    app.workers = app.workers.clone().with_direct(fenced()).with_home(data);
+    // Which models an account may use changes with the account and over
+    // time, so the first one its catalog lists is taken.
+    let codex = {
+        let listed = std::process::Command::new("codex")
+            .args(["debug", "models"])
+            .env("CODEX_HOME", &logged_in)
+            .output()
+            .unwrap();
+        let catalog: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+        let model = catalog["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|m| m["visibility"] == "list")
+            .and_then(|m| m["slug"].as_str())
+            .expect("a model the login may use")
+            .to_owned();
+        crate::models::ModelSpec {
+            id: format!("codex-{model}"),
+            name: format!("{model}（Codex）"),
+            kind: crate::models::ModelKind::AgentCli,
+            endpoint: None,
+            model,
+            cli: crate::models::Cli::Codex,
+            price: Default::default(),
+        }
+    };
+    app.models.register(codex.clone(), None).unwrap();
+    app.models
+        .assign(crate::models::Role::Worker, codex.id, None, None)
+        .unwrap();
+    runs_to_its_end(app, "codex").await;
+}
+
+async fn runs_to_its_end(app: App, name: &str) {
+    let home = crate::sealed::home().unwrap();
+    let root = home.join(format!(".famulen-live-{name}-{}", std::process::id()));
+    let checkout = made_repository(&root);
+
     let task = app
         .records
         .add(
@@ -375,6 +438,7 @@ async fn live_direct_work_on_code_runs_to_its_end() {
     }
     let run = ended.expect("an end within 20 minutes");
     println!("outcome: {:?}\nresult:\n{}", run.outcome, run.result);
+    assert_eq!(run.outcome, Some(Outcome::Done), "{}", run.result);
     let workspace = checkout.join(format!(
         ".claude/worktrees/{}-run{}",
         run.order.code, run.id
@@ -402,7 +466,6 @@ async fn live_direct_work_on_code_runs_to_its_end() {
     let status = app.records.need(TASKS, &task).unwrap().body.value("Status");
     let left: Vec<String> = app.workers.sights.said(run.id);
     println!("said: {left:?}");
-    assert_eq!(run.outcome, Some(Outcome::Done), "{}", run.result);
     assert_eq!(status.as_deref(), Some("done"));
     assert!(
         tested.status.success(),
@@ -410,6 +473,10 @@ async fn live_direct_work_on_code_runs_to_its_end() {
         String::from_utf8_lossy(&tested.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&sub.stdout).trim(), "2");
+    assert!(
+        !String::from_utf8_lossy(&described.stdout).trim().is_empty(),
+        "the change it made is described"
+    );
     assert!(
         !std::fs::read_to_string(checkout.join("calc.sh"))
             .unwrap()

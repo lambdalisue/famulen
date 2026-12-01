@@ -77,9 +77,36 @@ impl Adapter for Codex {
         }
     }
 
-    fn probe<'a>(&'a self, program: Option<&'a str>) -> BoxFuture<'a, anyhow::Result<Probe>> {
+    fn probe<'a>(
+        &'a self,
+        program: Option<&'a str>,
+        home: Option<&'a Path>,
+    ) -> BoxFuture<'a, anyhow::Result<Probe>> {
         Box::pin(async move {
             let program = program.unwrap_or(PROGRAM);
+            // Without a home of Famulen's own, `codex login status` would
+            // tell of the owner's login, which it is never started with.
+            let logged_in = match codex_home(home) {
+                Some(home) => {
+                    let mut command = tokio::process::Command::new(program);
+                    crate::config::hide_secrets(&mut command);
+                    command
+                        .args(["login", "status"])
+                        .env("CODEX_HOME", home)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .kill_on_drop(true);
+                    Some(
+                        command
+                            .status()
+                            .await
+                            .with_context(|| format!("could not run {program}"))?
+                            .success(),
+                    )
+                }
+                None => None,
+            };
             let mut command = tokio::process::Command::new(program);
             crate::config::hide_secrets(&mut command);
             command
@@ -99,12 +126,17 @@ impl Adapter for Codex {
             Ok(Probe {
                 supported: supported(&version),
                 version,
-                // `codex login status` here would tell of the owner's login,
-                // not of the one in the home Famulen starts it with.
-                logged_in: None,
+                logged_in,
                 capabilities: self.capabilities(),
             })
         })
+    }
+
+    fn how_to_log_in(&self, home: Option<&Path>) -> String {
+        match codex_home(home) {
+            Some(home) => format!("log in with `CODEX_HOME={} codex login`", home.display()),
+            None => "Codex is started only with a home of Famulen's own".into(),
+        }
     }
 
     fn launch(&self, work: &Work, resume: Option<&str>) -> anyhow::Result<Launch> {
@@ -254,8 +286,10 @@ fn args(work: &Work, home: &Path) -> Vec<String> {
     set("web_search", text("disabled"));
     set("project_doc_max_bytes", toml::Value::Integer(0));
     set("mcp_servers", toml::Value::Table(toml::Table::new()));
-    // Its shell is how it runs commands, each of them asked of Famulen.
-    for feature in FEATURES_OFF.iter().filter(|f| **f != "shell_tool") {
+    // Its shell is how it runs commands, each of them asked of Famulen, and
+    // without its code mode host it runs none.
+    let runs_commands = ["shell_tool", "code_mode_host"];
+    for feature in FEATURES_OFF.iter().filter(|f| !runs_commands.contains(f)) {
         set(&format!("features.{feature}"), toml::Value::Boolean(false));
     }
     if let Some(model) = work.model.as_deref().filter(|m| !m.is_empty()) {
@@ -299,10 +333,20 @@ fn permissions(work: &Work, home: &Path) -> toml::Value {
     for path in &fence.readable {
         put(path, "read");
     }
-    for path in std::iter::once(&work.workdir).chain(&fence.writable) {
-        if !kept(path) {
-            put(path, "write");
-        }
+    let written: Vec<&PathBuf> = std::iter::once(&work.workdir)
+        .chain(&fence.writable)
+        .filter(|path| !kept(path))
+        .collect();
+    for path in &written {
+        put(path, "write");
+    }
+    // Codex keeps the Git directory a workspace's `.git` file points to from
+    // being written even inside a place that is, so jj in a colocated
+    // workspace cannot record a change unless it is named.
+    if let Some(gitdir) = linked_gitdir(&work.workdir)
+        .filter(|g| !kept(g) && written.iter().any(|w| g.starts_with(w)))
+    {
+        put(&gitdir, "write");
     }
     for path in &fence.unwritable {
         put(path, "read");
@@ -325,6 +369,12 @@ fn permissions(work: &Work, home: &Path) -> toml::Value {
         PROFILE.to_owned(),
         toml::Value::Table(profile),
     )]))
+}
+
+fn linked_gitdir(workdir: &Path) -> Option<PathBuf> {
+    let link = std::fs::read_to_string(workdir.join(".git")).ok()?;
+    let target = link.strip_prefix("gitdir:")?.trim();
+    workdir.join(target).canonicalize().ok()
 }
 
 fn thread_params(work: &Work, mut params: Value) -> Value {

@@ -793,7 +793,12 @@ impl Job {
             conversation,
             ..self.as_work(message.to_owned(), Some(program), model, effort)
         };
-        crate::agents::startable(agent.adapter(), work.program.as_deref()).await?;
+        crate::agents::startable(
+            agent.adapter(),
+            work.program.as_deref(),
+            work.home.as_deref(),
+        )
+        .await?;
         if agent.adapter().lists_tools_first() {
             work.listed = self.listed(&work.servers).await;
         }
@@ -1760,6 +1765,17 @@ async fn follow(job: &Arc<Job>) -> Finish {
                         job.app.workers.poke();
                     }
                     match event.body {
+                        // An agent that names its conversations itself, as
+                        // Codex does, is gone on with by its own name.
+                        Body::Started { conversation } if job.place.is_some() => {
+                            if let Err(error) = job
+                                .app
+                                .store
+                                .set_state(direct::conversation_key(job.run), &conversation)
+                            {
+                                return Finish::Failed(format!("{error:#}"));
+                            }
+                        }
                         Body::Asked { question } => {
                             // An id asked anew is a question of its own.
                             lock(&job.gone).remove(&format!("{start}:{}", question.id));
