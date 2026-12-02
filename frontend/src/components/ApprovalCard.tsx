@@ -28,6 +28,12 @@ function proposal(input: string): Proposal | undefined {
   }
 }
 
+/** A line of what was read: its kind with the count, and the names after it. */
+function split(line: string): [string, string] {
+  const at = line.indexOf("：");
+  return at < 0 ? [line, ""] : [line.slice(0, at + 1), line.slice(at + 1)];
+}
+
 function pretty(input: string): string {
   try {
     return JSON.stringify(JSON.parse(input), null, 2);
@@ -153,6 +159,23 @@ export default function ApprovalCard(props: { approval: Approval; hidden?: boole
                 <Markdown text={chatMarkdown(why())} plain={why()} />
               </div>
             )}
+          </Show>
+          <Show when={r().read.length > 0}>
+            <Disclosure class="asked-read" title="読んだものをすべて見る">
+              <ul data-testid="approval-read">
+                <For each={r().read}>
+                  {(line) => {
+                    const [kind, names] = split(line);
+                    return (
+                      <li>
+                        <b>{kind}</b>
+                        {names}
+                      </li>
+                    );
+                  }}
+                </For>
+              </ul>
+            </Disclosure>
           </Show>
           <Show when={r().stillAsked}>{(why) => <p class="sub">{why()}</p>}</Show>
           <Show

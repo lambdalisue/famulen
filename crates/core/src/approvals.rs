@@ -983,6 +983,12 @@ pub fn summary(ticket: &Ticket) -> Option<&str> {
         .filter(|s| !s.trim().is_empty())
 }
 
+/// All a request about a disclosure says was read, by kind, when its summary
+/// leaves some out.
+pub fn read_list(ticket: &Ticket) -> Vec<&str> {
+    disclosure::listed(ticket.ask.as_deref().unwrap_or(&ticket.reason))
+}
+
 fn section(text: &str) -> Value {
     json!({ "type": "section", "text": { "type": "mrkdwn", "text": text } })
 }

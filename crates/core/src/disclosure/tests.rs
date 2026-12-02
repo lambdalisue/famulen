@@ -257,7 +257,10 @@ async fn what_a_turn_read_of_people_is_asked_about_before_it_is_said_in_public()
     let world = World::new(slack_in(PUBLIC));
     world.read_party("party-aaaaaa");
     let asking = world.asks(PUBLIC).await.unwrap();
-    for part in ["公開のチャンネル #general", "相手の記録", "party-aaaaaa"] {
+    for part in [
+        "公開のチャンネル #general",
+        "人に関わる記録や記憶 1 件（A）",
+    ] {
         assert!(asking.why.contains(part), "{}", asking.why);
     }
     assert!(reason_of(&asking.why).is_some());
@@ -375,7 +378,7 @@ async fn a_request_is_never_allowed_from_now_on_and_is_kept_to_the_dm() {
     assert!(
         crate::approvals::summary(&ticket)
             .unwrap()
-            .contains("相手の記録")
+            .contains("人に関わる記録や記憶")
     );
     world
         .approvals
@@ -999,7 +1002,7 @@ async fn what_an_unknown_connection_gave_is_asked_about_wherever_others_read_it(
     let taints = answered(&remote("wiki", "notes"), "get-note", json!({}), "x").await;
     note(&world.store, taints).unwrap();
     let why = world.asks(PUBLIC).await.unwrap().why;
-    assert!(why.contains("「wiki の名前」"), "{why}");
+    assert!(why.contains("（wiki の名前）"), "{why}");
     assert!(world.asks(PRIVATE).await.is_some());
     assert_eq!(world.asks(OWNERS_DM).await, None);
     assert_eq!(world.gate().asks_outside("wiki", &Value::Null).await, None);
@@ -1101,7 +1104,7 @@ async fn what_a_conversation_read_is_asked_about_in_its_later_turns_and_nowhere_
     let later = world.turn(console_at(10), "それを #general に");
     link(&world, 1, later);
     let why = world.asks(PUBLIC).await.unwrap().why;
-    assert!(why.contains("「gh」"), "{why}");
+    assert!(why.contains("（gh）"), "{why}");
     assert_eq!(world.asks(OWNERS_DM).await, None);
     let elsewhere = world.turn(console_at(11), "x");
     link(&world, 2, elsewhere);
@@ -2010,4 +2013,38 @@ async fn text_written_where_a_count_goes_is_marked() {
     ] {
         assert!(world.marked(named), "{named}");
     }
+}
+
+#[tokio::test]
+async fn a_request_says_a_line_of_what_was_read_and_keeps_the_rest_apart() {
+    let world = World::new(slack_in(PUBLIC));
+    for code in ["party-aaaaaa", "party-bbbbbb", "party-cccccc"] {
+        let answer = json!({ "kind": "parties", "code": code, "title": code }).to_string();
+        note(
+            &world.store,
+            of_own(&world.memory, "get_record", &json!({}), &answer),
+        )
+        .unwrap();
+    }
+    let id = world.held(PUBLIC, "本文").await;
+    let ticket = world.permissions.gateway().ticket(id).unwrap().unwrap();
+    assert_eq!(
+        crate::approvals::summary(&ticket),
+        Some(
+            "送り先は公開のチャンネル #general。人に関わる記録や記憶 3 件（party-aaaaaa、party-bbbbbb ほか）を読んだ。"
+        )
+    );
+    assert_eq!(
+        crate::approvals::read_list(&ticket),
+        ["人に関わる記録や記憶（3 件）：party-aaaaaa、party-bbbbbb、party-cccccc"]
+    );
+}
+
+#[tokio::test]
+async fn a_request_that_names_all_it_read_keeps_no_list() {
+    let world = World::new(slack_in(PUBLIC));
+    world.read_party("party-aaaaaa");
+    let id = world.held(PUBLIC, "本文").await;
+    let ticket = world.permissions.gateway().ticket(id).unwrap().unwrap();
+    assert!(crate::approvals::read_list(&ticket).is_empty());
 }

@@ -24,6 +24,7 @@ mod notebook;
 mod reader;
 mod sources;
 mod taint;
+mod told;
 mod web;
 
 pub(crate) use carried::*;
@@ -47,6 +48,30 @@ pub(crate) const JOURNAL: &str = "disclosure";
 /// Whether a request asks about a disclosure, told by why it was held.
 pub(crate) fn reason_of(reason: &str) -> Option<&str> {
     reason.strip_prefix(MARK)?.lines().next()
+}
+
+/// All a request that asks about a disclosure says was read, by kind, when its
+/// first line leaves some out.
+pub(crate) fn listed(reason: &str) -> Vec<&str> {
+    let Some(reason) = reason.strip_prefix(MARK) else {
+        return Vec::new();
+    };
+    reason
+        .lines()
+        .skip(1)
+        .map_while(|line| line.strip_prefix(LISTED))
+        .collect()
+}
+
+/// How each line of what was read begins, after the first.
+const LISTED: &str = "- ";
+
+/// Why the owner is asked about what was read: what is about to be said, a
+/// line of what was read, and all of it when the line leaves some out.
+fn why_read(about: &str, taints: &BTreeSet<Taint>) -> String {
+    let told = told::told(taints);
+    let list: String = told.list.iter().map(|l| format!("\n{LISTED}{l}")).collect();
+    format!("{MARK}{about}。{}を読んだ。{list}", told.line)
 }
 
 /// What is about to be said, as the reader reads it.
@@ -208,10 +233,12 @@ impl<S: Slack> Gate<'_, S> {
                     Err(error) => unsure(error),
                 }
             }
-            Ok((taints, _)) => {
-                let read = labels(&taints).join("、");
-                Some(asking(taints, format!("{read}を読んだ")))
-            }
+            Ok((taints, _)) => Some(Asking {
+                why: why_read("ほかの人に届く", &taints),
+                workspace: server.to_owned(),
+                channel: String::new(),
+                taints,
+            }),
             Err(error) => unsure(error),
         }
     }
@@ -378,14 +405,12 @@ impl<S: Slack> Gate<'_, S> {
             return Ok(None);
         }
         if !taints.is_empty() {
-            let why = saying.read.join("、");
-            return Ok(Some(asking(
-                workspace,
-                channel,
-                room,
+            return Ok(Some(Asking {
+                why: why_read(&format!("送り先は{}", room.described()), &taints),
+                workspace: workspace.to_owned(),
+                channel: channel.to_owned(),
                 taints,
-                &format!("{why}を読んだ"),
-            )));
+            }));
         }
         let why = match reading {
             Ok(Reading {
