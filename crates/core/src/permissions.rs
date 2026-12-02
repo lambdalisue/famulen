@@ -35,11 +35,17 @@ pub fn job_actor(run: i64) -> String {
 
 /// Whether a caller is a run of work Famulen runs itself.
 pub fn is_job_actor(actor: impl AsRef<str>) -> bool {
+    run_of_actor(actor).is_some()
+}
+
+/// The run a caller is, when it is one.
+pub fn run_of_actor(actor: impl AsRef<str>) -> Option<i64> {
     actor
         .as_ref()
-        .strip_prefix(WORKER)
-        .and_then(|rest| rest.strip_prefix(":run-"))
-        .is_some_and(|id| id.parse::<i64>().is_ok())
+        .strip_prefix(WORKER)?
+        .strip_prefix(":run-")?
+        .parse()
+        .ok()
 }
 
 /// Whether a caller is the pool or one of its runs.
