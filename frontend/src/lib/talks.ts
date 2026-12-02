@@ -6,6 +6,7 @@ import { merged } from "./conversation";
 import { pushed, working } from "./events";
 import { createSame } from "./kept";
 import { keep, kept } from "./storage";
+import { setSelection } from "./view";
 
 /** What the conversation column shows: every conversation, one, what was told unasked, the beginning of another conversation, or all that was said in one line. */
 export type Place = { kind: "list" } | { kind: "new" } | { kind: "all" } | { kind: "notices" } | { kind: "talk"; id: bigint };
@@ -29,6 +30,21 @@ export function go(to: Place) {
 
 /** Open a conversation, or the list when it is not known which. */
 export const openTalk = (id: bigint) => go(id ? { kind: "talk", id } : { kind: "list" });
+
+const [called, setCalled] = createSignal(0);
+
+/** Each time a page asked the conversation to be opened and written in. */
+export { called };
+
+/**
+ * Talk about a task: open the conversation it is talked of in, or the
+ * beginning of one, with the task picked so that what is written goes there.
+ */
+export function talkAbout(task: { id: string; what: string; conversation: bigint }) {
+  setSelection(task.what, task.id);
+  go(task.conversation ? { kind: "talk", id: task.conversation } : { kind: "new" });
+  setCalled((n) => n + 1);
+}
 
 /** Put back what was shown when the page was left. Only in the browser, once the page has been taken over. */
 export function restorePlace() {

@@ -348,6 +348,24 @@ test("a lookout keeps its name readable beside its buttons, and goes along with 
   }
 });
 
+test("talking from a task's page opens the conversation over it, written about the task", async ({ page, request }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const t = await record(request, "tasks", "電話で見積もるタスク");
+  await visit(page, `/tasks?id=${t.id}`, "タスク · 電話で見積もるタスク");
+  await expect(page.locator("body")).not.toHaveClass(/chat-open/);
+  await detail(page).getByRole("button", { name: "話す", exact: true }).tap();
+  await expect(page.locator("body")).toHaveClass(/chat-open/);
+  await expect(page.locator("#selection")).toContainText(`タスク：電話で見積もるタスク（${t.code}）`);
+  const box = page.getByPlaceholder(/に頼む$/);
+  await expect.poll(() => whollyOnScreen(page, box)).toBe(true);
+  await box.fill("e2e 電話 タスクのこと");
+  await page.getByRole("button", { name: "送る", exact: true }).tap();
+  await expect(box).toHaveValue("");
+  await expect
+    .poll(async () => (await call<{ conversation?: string }>(request, "RecordService", "GetRecord", { kind: "tasks", id: t.id })).conversation)
+    .toBeTruthy();
+});
+
 /** Open the chat on enough messages to read back through, with one of them in the middle in sight. */
 async function readBack(page: Page, request: APIRequestContext, name: string) {
   await page.setViewportSize({ width: 390, height: 844 });

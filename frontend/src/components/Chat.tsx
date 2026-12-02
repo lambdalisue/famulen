@@ -25,11 +25,11 @@ import { createKept, createSame } from "~/lib/kept";
 import { excerptOf } from "~/lib/records";
 import { offsetIn, pointOut } from "~/lib/scroll";
 import { createStill } from "~/lib/still";
-import { createTalk, createTalks, forgetLast, go, lastOpen, NOTICES, openTalk, type Place, place, restorePlace, titleOf } from "~/lib/talks";
+import { called, createTalk, createTalks, forgetLast, go, lastOpen, NOTICES, openTalk, type Place, place, restorePlace, titleOf } from "~/lib/talks";
 import { createThread } from "~/lib/thread";
 import { useOwner } from "~/lib/owner";
 import { isNarrow, narrow } from "~/lib/viewport";
-import { selection, setSelection, view } from "~/lib/view";
+import { selectedTask, selection, setSelection, view } from "~/lib/view";
 import { Button, Callout, EmptyState, ErrorState, Icon, IconButton, Keyed, LinkButton, SendTogether, Tag } from "~/components/ui";
 import { createResizer } from "~/components/ui/resize";
 
@@ -210,7 +210,8 @@ export default function Chat(props: { open: boolean; setOpen: (open: boolean) =>
   // One that the workgroup does not show is not gone on with from there.
   createEffect(() => {
     const id = open();
-    if (id !== undefined && talks.lacks(id)) go({ kind: "list" });
+    // A task's, opened from its page, is talked of anew here instead.
+    if (id !== undefined && talks.lacks(id)) go({ kind: untrack(selectedTask) ? "new" : "list" });
     const on = target();
     if (on !== undefined && talks.lacks(on)) setTarget();
   });
@@ -280,6 +281,17 @@ export default function Chat(props: { open: boolean; setOpen: (open: boolean) =>
   let list: HTMLDivElement | undefined;
   let said: HTMLDivElement | undefined;
   let say: HTMLTextAreaElement | undefined;
+  // A page asked to be talked about: what is written is to be seen, on a phone over it.
+  createEffect(
+    on(
+      called,
+      () => {
+        if (isNarrow()) props.setOpen(true);
+        say?.focus();
+      },
+      { defer: true },
+    ),
+  );
 
   const aide = owner.aide;
   const tz = owner.tz;
@@ -511,12 +523,14 @@ export default function Chat(props: { open: boolean; setOpen: (open: boolean) =>
     const within = root();
     const on = at.kind === "talk" ? at.id : to === undefined ? target() : undefined;
     const written = text();
+    const about = selectedTask();
     try {
       const m = await api.console.send({
         text: body,
         workgroup: of,
         view: view(),
         selection: selection(),
+        task: about ?? "",
         attachments: files.flatMap((f) => f.id ?? []),
         replyTo: to ?? 0n,
         conversation: on ?? 0n,
@@ -524,6 +538,8 @@ export default function Chat(props: { open: boolean; setOpen: (open: boolean) =>
       });
       attached.remove(files);
       setSelection("");
+      // The task now names the conversation it is talked of in.
+      if (about) void revalidate("record");
       if (picked() === quoted) setPicked();
       talk.sent(of, m);
       // The owner may have gone elsewhere meanwhile, where what is there stays.

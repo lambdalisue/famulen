@@ -315,6 +315,153 @@ async fn the_owner_goes_on_begins_anew_or_chooses_the_conversation() {
 }
 
 #[tokio::test]
+async fn what_is_said_about_a_task_goes_to_its_one_conversation_and_names_it() {
+    let dir = temp();
+    let api = open(&dir);
+    let task = call(
+        &api,
+        "RecordService/SaveRecord",
+        json!({ "kind": "tasks", "title": "見積もりを出す" }),
+    )
+    .await;
+    let id = task["id"].as_str().unwrap();
+    let code = task["code"].as_str().unwrap();
+    let get = json!({ "kind": "tasks", "id": id });
+    let record = call(&api, "RecordService/GetRecord", get.clone()).await;
+    assert_eq!(record["conversation"], Value::Null, "talked of nowhere yet");
+
+    let send = async |text: &str, more: Value| {
+        let mut body = json!({ "text": text, "workgroup": "all" });
+        body.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        call(&api, "ConsoleService/Send", body).await
+    };
+    let first = send("どこまで？", json!({ "task": id, "newConversation": true })).await;
+    let input = api.app().store.next_pending().unwrap().unwrap().input;
+    assert!(
+        input
+            .render()
+            .contains(&format!("タスク {code}：見積もりを出す")),
+        "{}",
+        input.render()
+    );
+    let record = call(&api, "RecordService/GetRecord", get.clone()).await;
+    assert_eq!(record["conversation"], first["conversation"]);
+
+    // From the task again, even while another talk was going on.
+    send("ほかのこと", json!({ "newConversation": true })).await;
+    let again = send("続きは？", json!({ "task": id, "newConversation": true })).await;
+    assert_eq!(again["conversation"], first["conversation"]);
+
+    let missing = json!({ "text": "a", "workgroup": "all", "task": "nope" });
+    let (status, _) = try_call(&api, "ConsoleService/Send", missing).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+async fn task_of(api: &famulen_api::Api, title: &str) -> String {
+    let body = json!({ "kind": "tasks", "title": title });
+    let task = call(api, "RecordService/SaveRecord", body).await;
+    task["id"].as_str().unwrap().to_owned()
+}
+
+async fn talked_of(api: &famulen_api::Api, task: &str) -> Value {
+    let get = json!({ "kind": "tasks", "id": task });
+    call(api, "RecordService/GetRecord", get).await["conversation"].clone()
+}
+
+async fn said(api: &famulen_api::Api, workgroup: &str, more: Value) -> Value {
+    let mut body = json!({ "text": "話", "workgroup": workgroup });
+    body.as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    call(api, "ConsoleService/Send", body).await["conversation"].clone()
+}
+
+#[tokio::test]
+async fn a_tasks_conversation_another_workgroup_does_not_show_is_not_gone_on_with() {
+    let dir = temp();
+    let api = open(&dir);
+    let task = task_of(&api, "仕事のタスク").await;
+    let at_work = said(&api, "work", json!({ "task": task })).await;
+    assert_eq!(talked_of(&api, &task).await, at_work);
+
+    // As the page sends it, naming the conversation it opened, and as when it
+    // knew not to.
+    let named = said(
+        &api,
+        "personal",
+        json!({ "task": task, "conversation": at_work }),
+    )
+    .await;
+    assert_ne!(named, at_work);
+    let unnamed = said(&api, "personal", json!({ "task": task })).await;
+    assert_ne!(unnamed, at_work);
+    assert_eq!(talked_of(&api, &task).await, at_work, "it keeps its own");
+
+    // Only the task's own conversation is let through so.
+    let other = said(&api, "work", json!({ "newConversation": true })).await;
+    let body = json!({ "text": "a", "workgroup": "personal", "task": task, "conversation": other });
+    let (status, _) = try_call(&api, "ConsoleService/Send", body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_task_picked_while_in_another_conversation_is_said_there() {
+    let dir = temp();
+    let api = open(&dir);
+    let other = said(&api, "all", json!({ "newConversation": true })).await;
+
+    let fresh = task_of(&api, "まだ話のないタスク").await;
+    let into = said(&api, "all", json!({ "task": fresh, "conversation": other })).await;
+    assert_eq!(into, other);
+    assert_eq!(talked_of(&api, &fresh).await, other, "it becomes its own");
+
+    let talked = task_of(&api, "話のあるタスク").await;
+    let its = said(
+        &api,
+        "all",
+        json!({ "task": talked, "newConversation": true }),
+    )
+    .await;
+    assert_ne!(its, other);
+    let into = said(
+        &api,
+        "all",
+        json!({ "task": talked, "conversation": other }),
+    )
+    .await;
+    assert_eq!(into, other);
+    assert_eq!(talked_of(&api, &talked).await, its, "it keeps its own");
+}
+
+#[tokio::test]
+async fn a_task_delegated_in_a_conversation_is_talked_of_there() {
+    let dir = temp();
+    let api = open(&dir);
+    let asked = call(
+        &api,
+        "ConsoleService/Send",
+        json!({ "text": "調べさせて", "workgroup": "all" }),
+    )
+    .await;
+    let row = api.app().store.next_pending().unwrap().unwrap();
+    api.app().store.start_turn(row.id, "all").unwrap();
+    let task = call_as(
+        &api,
+        "secretary",
+        "WorkerService/DelegateTask",
+        json!({ "title": "調べる", "runner": "agent", "request": "調べて" }),
+    )
+    .await;
+    api.app().store.end_turn().unwrap();
+
+    let get = json!({ "kind": "tasks", "id": task["id"] });
+    let record = call(&api, "RecordService/GetRecord", get).await;
+    assert_eq!(record["conversation"], asked["conversation"]);
+}
+
+#[tokio::test]
 async fn a_conversation_tells_how_much_of_it_is_unread_until_it_was_shown() {
     let dir = temp();
     let api = open(&dir);

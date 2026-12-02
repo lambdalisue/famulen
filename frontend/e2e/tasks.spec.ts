@@ -272,10 +272,39 @@ test("a task goes beside the composer only once told to, until removed", async (
   await visit(page, `/tasks?id=${t.id}`, "タスク · 会話に渡すタスク");
   await expect(detail(page).getByLabel("題名")).toHaveValue("会話に渡すタスク");
   await expect(page.locator("#selection")).toHaveCount(0);
-  await detail(page).getByRole("button", { name: "会話に添える" }).click();
+  await detail(page).getByRole("button", { name: "話す", exact: true }).click();
   await expect(page.locator("#selection")).toContainText(`タスク：会話に渡すタスク（${t.code}）`);
   await page.locator("#selection").getByRole("button", { name: "外す" }).click();
   await expect(page.locator("#selection")).toHaveCount(0);
+});
+
+test("talking from a task's page begins its conversation, and the page opens it to go on", async ({ page, request }) => {
+  const t = await record(request, "tasks", "相談の付くタスク");
+  await visit(page, `/tasks?id=${t.id}`, "タスク · 相談の付くタスク");
+  const box = page.getByPlaceholder(/に頼む$/);
+  await detail(page).getByRole("button", { name: "話す", exact: true }).click();
+  await expect(box).toBeFocused();
+  await expect(page.locator("#selection")).toContainText(`タスク：相談の付くタスク（${t.code}）`);
+  await box.fill("e2e タスクの話 どこまで進んだ");
+  await page.getByRole("button", { name: "送る", exact: true }).click();
+  await expect(box).toHaveValue("");
+  await expect(page.locator(".talk-name")).toContainText("e2e タスクの話 どこまで進んだ");
+  await expect(detail(page).getByRole("button", { name: "話を開く", exact: true })).toBeVisible();
+
+  const { conversation } = await call<{ conversation: string }>(request, "RecordService", "GetRecord", { kind: "tasks", id: t.id });
+  expect(conversation).toBeTruthy();
+  await page.getByRole("button", { name: /^話の一覧へ/ }).click();
+  await detail(page).getByRole("button", { name: "話を開く", exact: true }).click();
+  await expect(page.locator(".talk-name")).toContainText("e2e タスクの話 どこまで進んだ");
+  await box.fill("e2e タスクの話 続き");
+  await page.getByRole("button", { name: "送る", exact: true }).click();
+  await expect(box).toHaveValue("");
+  await expect
+    .poll(async () => {
+      const { messages } = await call<{ messages?: { text: string }[] }>(request, "ConsoleService", "ListMessages", { conversation });
+      return (messages ?? []).map((m) => m.text);
+    })
+    .toEqual(expect.arrayContaining(["e2e タスクの話 どこまで進んだ", "e2e タスクの話 続き"]));
 });
 
 test("a wake-up the secretary set waits on the task page and can be cancelled", async ({ page, request }) => {

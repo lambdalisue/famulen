@@ -106,6 +106,10 @@ message Record {
   // Where its picture is: a person's at /party-pictures/<picture>, a thing's
   // at /holding-pictures/<picture>. Empty without one.
   string picture = 25;
+  // Of a task: the secretary's conversation it is talked of in, the one it was
+  // delegated in or first talked of from its page, whatever workgroup shows
+  // it; 0 is none. Not in what lists records.
+  int64 conversation = 26;
 }
 
 message FieldType {

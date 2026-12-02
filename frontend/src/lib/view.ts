@@ -8,7 +8,7 @@ const told = (p: Part) => (typeof p === "string" ? p : p.told);
 const shown = (p: Part) => (typeof p === "string" ? p : p.shown);
 
 const [parts, setParts] = createSignal<Part[]>([]);
-const [selection, setSelection] = createSignal("");
+const [picked, setPicked] = createSignal<{ what: string; task?: string }>({ what: "" });
 
 /** What the owner is looking at, sent along with what they say. */
 export const view = () => parts().map(told).join(" · ");
@@ -28,4 +28,10 @@ export function setView(...names: (Part | undefined)[]) {
 }
 
 /** The item the owner picked on screen, sent along until removed. */
-export { selection, setSelection };
+export const selection = () => picked().what;
+
+/** The id of the task the picked item is, when it is one: what is said then is said about it. */
+export const selectedTask = () => picked().task;
+
+/** Pick an item to send along; `task` is its id when it is a task. */
+export const setSelection = (what: string, task?: string) => setPicked({ what, task: what ? task : undefined });
