@@ -56,6 +56,29 @@ test("a held call says what it does and with what, and keeps its data a press aw
   await expect(card).toHaveCount(0);
 });
 
+test("a long call that waits is read in the conversation, with what was said before it a scroll away", async ({ page, request }) => {
+  for (let i = 0; i < 8; i++) await call(request, "ConsoleService", "PostMessage", { text: `確認の前の話 ${i}\n\n${"長い話。".repeat(30)}` });
+  await visit(page, "/", /^ホーム/);
+  await call(request, "ConsoleService", "Send", { text: "e2e-long-bash", workgroup: "all" });
+  const list = page.locator("#messages");
+  const card = list.getByTestId("approval");
+  await expect(card, "what waits is one of what is said").toHaveCount(1);
+  await card.getByRole("button", { name: "すべて読む" }).click();
+  await expect(card.locator(".asked-text")).toContainText("rm e2e-last");
+  await list.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  await expect(card.getByRole("button", { name: "却下" }), "its answers are at hand at the end").toBeInViewport({ ratio: 1 });
+  const text = card.locator(".asked-text");
+  const end = await text.evaluate((el) => el.getBoundingClientRect().bottom);
+  const answers = await card.getByRole("button", { name: "却下" }).evaluate((el) => el.getBoundingClientRect().top);
+  expect(end, "nothing of it is cut off, its end above its answers").toBeLessThanOrEqual(answers);
+  expect(await text.evaluate((el) => el.scrollHeight - el.clientHeight), "nor scrolled within it").toBe(0);
+  const before = page.getByTestId("message").filter({ hasText: "確認の前の話 7" });
+  await before.evaluate((el) => el.scrollIntoView({ block: "start" }));
+  await expect(before, "what was said before it is read by scrolling back").toBeInViewport();
+  await card.getByRole("button", { name: "却下" }).click();
+  await expect(page.getByTestId("approval")).toHaveCount(0);
+});
+
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
   "base64",
