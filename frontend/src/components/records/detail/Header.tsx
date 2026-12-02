@@ -1,11 +1,12 @@
-import { createEffect, createMemo, For, type JSX, onCleanup, onMount } from "solid-js";
+import { createEffect, createMemo, For, type JSX, onCleanup, onMount, Show } from "solid-js";
 import AskAbout from "~/components/AskAbout";
-import { Icon, IconButton, Segmented, Tag, TextField } from "~/components/ui";
+import { Button, Icon, IconButton, Segmented, Tag, TextField } from "~/components/ui";
 import { own } from "~/lib/colors";
 import { say } from "~/lib/act";
 import { useWorkgroups } from "~/lib/workgroups";
 import * as icons from "~/lib/icons";
 import { KIND_NAMES, type Rec } from "~/lib/records";
+import { talkAbout } from "~/lib/talks";
 import type { SaveRecord } from "./useRecordEdit";
 
 export const copy = (text: string, what: string) => void navigator.clipboard?.writeText(text).then(() => say(`${what}を写した`));
@@ -146,7 +147,17 @@ export default function Header(props: {
           value={props.view}
           onChoose={props.onView}
         />
-        <AskAbout framed what={`${KIND_NAMES[r().kind] ?? r().kind}：${r().title}（${r().code}）`} />
+        <Show when={r().kind === "tasks"} fallback={<AskAbout framed what={`${KIND_NAMES[r().kind] ?? r().kind}：${r().title}（${r().code}）`} />}>
+          <Button
+            small
+            icon={icons.messages}
+            class="talk-about"
+            title={r().conversation ? "このタスクの話を開いて続ける" : "このタスクについて秘書と話す"}
+            onClick={() => talkAbout({ id: r().id, what: `タスク：${r().title}（${r().code}）`, conversation: r().conversation })}
+          >
+            {r().conversation ? "話を開く" : "話す"}
+          </Button>
+        </Show>
         <IconButton variant="danger" icon={icons.trash} label={`${r().title}を消す`} onClick={() => props.onRemove()} />
       </div>
       <div class="rec-named">

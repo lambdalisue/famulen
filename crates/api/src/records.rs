@@ -180,6 +180,11 @@ impl Api {
                 out.blockers
                     .extend(names.link(records, TASKS, &id, String::new()));
             }
+            out.conversation = self
+                .app
+                .conversations
+                .of(&famulen_core::conversations::task_key(&r.id))?
+                .unwrap_or_default();
         }
         out.markdown = r.render();
         Ok(out)

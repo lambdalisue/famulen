@@ -5,10 +5,10 @@ use famulen_core::approvals::{self, Answer};
 use famulen_core::attachments::{Attached, MAX_FILES, TOO_MANY};
 use famulen_core::connections::Connection;
 use famulen_core::console_log::{self, Event, Who};
-use famulen_core::conversations::{self, message_key};
+use famulen_core::conversations::{self, message_key, task_key};
 use famulen_core::input::{Input, ReplyTo, Sender, Source};
 use famulen_core::models::Pcm;
-use famulen_core::records::Names;
+use famulen_core::records::{Names, TASKS};
 use famulen_core::store::StoredInput;
 use famulen_core::wording;
 use famulen_core::working;
@@ -626,17 +626,50 @@ impl ConsoleService for Api {
             .or_fail()?;
         let workgroup = self.app.workgroups.resolve(Some(&r.workgroup)).or_fail()?;
         let to = self.replied_to(r.reply_to, &workgroup.id)?;
-        if r.conversation != 0
-            && self
+        let task = match given(&r.task) {
+            Some(id) => Some(
+                self.app
+                    .records
+                    .get(TASKS, id)
+                    .or_fail()?
+                    .ok_or_else(|| fail("話すタスクが見つからない"))?,
+            ),
+            None => None,
+        };
+        // The task is named by its record, not by what the page sent, so the
+        // secretary is never told of another.
+        let selection = match &task {
+            Some(t) => {
+                let code = self.app.records.code(TASKS, &t.id).or_fail()?;
+                Some(format!("タスク {code}：{}", t.title()))
+            }
+            None => given(&r.selection).map(str::to_owned),
+        };
+        let shown = |id: i64| -> Result<bool, connectrpc::ConnectError> {
+            Ok(self
                 .app
                 .conversations
-                .get(r.conversation)
+                .get(id)
                 .or_fail()?
-                .is_none_or(|c| !c.shown_in(&workgroup.id))
-        {
-            return Err(fail("続ける会話が見つからない"));
+                .is_some_and(|c| c.shown_in(&workgroup.id)))
+        };
+        let its = match &task {
+            Some(t) => self.app.conversations.of(&task_key(&t.id)).or_fail()?,
+            None => None,
+        };
+        let mut conversation = r.conversation;
+        if conversation != 0 && !shown(conversation)? {
+            // The task's page opens its conversation whatever the workgroup
+            // is; from one that does not show it, a new one begins instead.
+            if its != Some(conversation) {
+                return Err(fail("続ける会話が見つからない"));
+            }
+            conversation = 0;
         }
-        let selection = given(&r.selection).map(str::to_owned);
+        let talked_of = match its {
+            Some(id) if conversation == 0 && to.is_none() && shown(id)? => Some(id),
+            _ => None,
+        };
         let about = [
             (!r.view.is_empty()).then(|| format!("{} · {}", workgroup.name, r.view)),
             selection.clone().map(|s| format!("「{s}」について")),
@@ -665,8 +698,9 @@ impl ConsoleService for Api {
         };
         // Before it is queued, as its turn may begin at once.
         let conversations = &self.app.conversations;
-        let chosen = match r.conversation {
-            0 if r.new_conversation && to.is_none() => {
+        let chosen = match conversation {
+            0 if talked_of.is_some() => talked_of,
+            0 if (r.new_conversation || task.is_some()) && to.is_none() => {
                 Some(conversations.begin_anew(&input).or_fail()?)
             }
             0 => None,
@@ -675,12 +709,32 @@ impl ConsoleService for Api {
         if let Some(id) = chosen {
             conversations.choose(id, &input, m.id).or_fail()?;
         }
-        if let Some(id) = self.app.store.enqueue(&input).or_fail()?
+        let queued = self.app.store.enqueue(&input).or_fail()?;
+        if let Some(id) = queued
             && let Some(row) = self.app.store.get(id).or_fail()?
             && let Err(error) = conversations.settle(&row, |_| None)
         {
             // It is queued; failing here would have it said twice.
             tracing::warn!(%error, "could not settle which conversation it is of; its turn will");
+        }
+        if let Some(t) = &task {
+            // A task keeps the conversation it is talked of in already. When
+            // settling a reply above failed, it is still of the conversation
+            // of what it replies to.
+            let settled = match queued {
+                Some(id) => conversations.of_input(id).or_fail()?,
+                None => None,
+            };
+            let replied = match &to {
+                Some(to) if chosen.is_none() && settled.is_none() => {
+                    conversations.of_message(to).or_fail()?
+                }
+                _ => None,
+            };
+            let of = chosen.or(settled).or(replied);
+            if let Some(of) = of {
+                conversations.link(of, [task_key(&t.id)]).or_fail()?;
+            }
         }
         self.app.inputs.notify_one();
         self.app.working.tell();
