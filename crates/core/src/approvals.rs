@@ -247,13 +247,86 @@ impl<S: Slack> Approvals<S> {
                     .execute("DELETE FROM approval_places WHERE approval = ?1", [id])?;
             }
         }
-        let channel = slack.main().open_dm(self.owner(slack.main_id())).await?;
-        let ts = slack.main().post(&channel, message).await?;
+        let workspace = self.dm_workspace(ticket)?;
+        let in_main = workspace == slack.main_id();
+        let dm = slack.get(Some(&workspace))?;
+        let channel = dm.open_dm(self.owner(&workspace)).await?;
+        if !in_main {
+            // Before the post, so that no press can come before it is known.
+            self.store.conn().execute(
+                "INSERT INTO approval_places (approval, workspace, channel, thread)
+                 VALUES (?1, ?2, ?3, '')",
+                params![id, workspace, channel],
+            )?;
+        }
+        let ts = dm.post(&channel, message).await?;
+        if !in_main {
+            self.store.conn().execute(
+                "UPDATE approval_places SET thread = ?1 WHERE approval = ?2",
+                params![ts, id],
+            )?;
+        }
         self.posted(id, &channel, &ts)
+    }
+
+    /// The workspace whose DM a request not asked in a conversation goes to:
+    /// the only one the owner talks to the call's workgroup through, else the
+    /// main one.
+    fn dm_workspace(&self, ticket: &Ticket) -> anyhow::Result<String> {
+        let main = self.slack.as_ref().map(|s| s.main_id().to_owned());
+        let main = main.unwrap_or_default();
+        let Some(workgroup) = self.workgroup_of(ticket)? else {
+            return Ok(main);
+        };
+        Ok(
+            match crate::workgroups::Workgroups::slack_workspaces(&self.store, workgroup)?
+                .as_slice()
+            {
+                [only] if self.reaches(only) => only.clone(),
+                _ => main,
+            },
+        )
+    }
+
+    /// The workgroup a call was made in: that of the turn that made it, or of
+    /// the task whose run it is for. A call made after an answer belongs
+    /// where the first did.
+    fn workgroup_of(&self, ticket: &Ticket) -> anyhow::Result<Option<String>> {
+        if let Some(run) = run_of(ticket) {
+            let runs = crate::workers::Runs::new(self.store.clone());
+            return Ok(runs.get(run)?.map(|run| run.order.workgroup));
+        }
+        let mut origin = match ticket.actor.as_str() {
+            crate::permissions::SECRETARY => ticket.origin.clone(),
+            _ => None,
+        };
+        while let Some(at) = origin.take() {
+            if let Some(Source::Approval { id, .. }) =
+                self.store.input_of_origin(&at)?.map(|input| input.source)
+            {
+                origin = self
+                    .permissions
+                    .gateway()
+                    .ticket(id)?
+                    .and_then(|before| before.origin);
+                continue;
+            }
+            return Ok(Some(self.store.workgroup_of_origin(&at)?));
+        }
+        Ok(None)
     }
 
     fn owner(&self, workspace: &str) -> &str {
         self.owners.get(workspace).map_or("", String::as_str)
+    }
+
+    /// Whether the owner can be asked in `workspace`.
+    fn reaches(&self, workspace: &str) -> bool {
+        let connected = self
+            .slack
+            .as_ref()
+            .is_some_and(|s| s.get(Some(workspace)).is_ok());
+        connected && !self.owner(workspace).is_empty()
     }
 
     pub(crate) fn slack(&self) -> Option<&SlackClients<S>> {
@@ -791,6 +864,15 @@ impl Place {
 }
 
 /// Where a request was asked, when not in the main workspace's DM.
+/// The run of delegated work a request is for: the run that called, or the
+/// one stopped work is asked about.
+fn run_of(ticket: &Ticket) -> Option<i64> {
+    if stalled::is_stall(ticket) {
+        return ticket.shown["run"].as_i64();
+    }
+    crate::permissions::run_of_actor(&ticket.actor)
+}
+
 fn place_of(store: &Store, id: i64) -> anyhow::Result<Option<Place>> {
     Ok(store
         .conn()
@@ -1076,6 +1158,8 @@ mod tests {
     use super::*;
     use crate::permissions::{Bound, Caller, Decision, Permission};
     use crate::slack::fake::FakeSlack;
+    use famulen_gateway::permissions::Marks;
+    use famulen_gateway::{Call, Verdict};
 
     const OWNER: &str = "U1";
 
@@ -1311,6 +1395,151 @@ mod tests {
             assert_eq!(slack.posts()[0].1.thread_ts, None);
             assert!(slack.ephemerals().is_empty());
         }
+    }
+
+    /// Start the turn of an input on the console in `workgroup`, as the
+    /// session would.
+    fn console_turn(approvals: &Approvals<&FakeSlack>, workgroup: &str) {
+        let store = &approvals.store;
+        static MESSAGES: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
+        store.end_turn().unwrap();
+        let input = Input {
+            sender: Sender::Owner,
+            source: Source::Console {
+                message: MESSAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                workgroup: workgroup.into(),
+                view: "v".into(),
+                selection: None,
+                attached: Vec::new(),
+                reply_to: None,
+            },
+            text: "x".into(),
+        };
+        let id = store.enqueue(&input).unwrap().unwrap();
+        assert!(store.start_turn(id, workgroup).unwrap());
+    }
+
+    fn talk_through(approvals: &Approvals<&FakeSlack>, workgroup: &str, channel: &str) {
+        approvals
+            .store
+            .conn()
+            .execute(
+                "INSERT INTO workgroup_members (workgroup, kind, ref) VALUES (?1, 'channel', ?2)",
+                params![workgroup, channel],
+            )
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_call_in_a_workgroup_talked_to_through_one_workspace_is_asked_in_its_dm() {
+        let slack = FakeSlack::default();
+        let (approvals, permissions) = setup(&slack);
+        talk_through(&approvals, "work", "console");
+        talk_through(&approvals, "work", "slack:w2");
+        console_turn(&approvals, "work");
+        let id = request(&approvals, &permissions).await;
+        let posts = slack.posts();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].0, "DM-U9");
+        assert_eq!(posts[0].1.thread_ts, None);
+        let press_in = |workspace: &str, user: &str| Action {
+            workspace: workspace.into(),
+            ..press(Answer::Approve, id, user)
+        };
+        let answered = approvals.answer(&press_in("w1", OWNER)).await.unwrap();
+        assert_eq!(answered, None);
+        let told = approvals.answer(&press_in("w2", "U9")).await.unwrap();
+        assert!(matches!(told.unwrap().source, Source::Approval { user, .. } if user == "U9"));
+        assert_eq!(slack.updates().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_call_made_after_an_answer_in_a_workgroups_dm_is_asked_there_too() {
+        let slack = FakeSlack::default();
+        let (approvals, permissions) = setup(&slack);
+        talk_through(&approvals, "work", "slack:w2");
+        console_turn(&approvals, "work");
+        let id = request(&approvals, &permissions).await;
+        turn(
+            &approvals,
+            Sender::Owner,
+            Source::Approval {
+                id,
+                user: "U9".into(),
+            },
+        );
+        request(&approvals, &permissions).await;
+        let to: Vec<String> = slack.posts().into_iter().map(|p| p.0).collect();
+        assert_eq!(to, ["DM-U9", "DM-U9"]);
+    }
+
+    #[tokio::test]
+    async fn a_call_in_a_workgroup_without_exactly_one_workspace_is_asked_in_the_main_dm() {
+        let slack = FakeSlack::default();
+        let (approvals, permissions) = setup(&slack);
+        talk_through(&approvals, "both", "slack:w1");
+        talk_through(&approvals, "both", "slack:w2");
+        talk_through(&approvals, "console", "console");
+        for workgroup in ["both", "console", "none", "all"] {
+            console_turn(&approvals, workgroup);
+            request(&approvals, &permissions).await;
+        }
+        let to: Vec<String> = slack.posts().into_iter().map(|p| p.0).collect();
+        assert_eq!(to, ["DM-U1"; 4]);
+    }
+
+    /// A run of a task in `workgroup`.
+    fn run_in(approvals: &Approvals<&FakeSlack>, workgroup: &str) -> i64 {
+        let order = crate::workers::Order {
+            workgroup: workgroup.into(),
+            workgroups: vec![workgroup.into()],
+            ..Default::default()
+        };
+        let runs = crate::workers::Runs::new(approvals.store.clone());
+        runs.begin(&format!("t-{workgroup}"), &order).unwrap().id
+    }
+
+    #[tokio::test]
+    async fn a_call_of_delegated_work_is_asked_in_the_dm_its_tasks_workgroup_is_talked_to_through()
+    {
+        let slack = FakeSlack::default();
+        let (approvals, permissions) = setup(&slack);
+        talk_through(&approvals, "work", "slack:w2");
+        let run = run_in(&approvals, "work");
+        permissions
+            .grant_job(run, &["mcp__famulen__send_mail".into()], now() + 600)
+            .unwrap();
+        let call = Call {
+            marks: Some(Marks {
+                read_only: Some(false),
+                always_ask: true,
+            }),
+            ..Call::new(
+                crate::permissions::job_actor(run),
+                "famulen",
+                "send_mail",
+                input(),
+            )
+        };
+        let Verdict::Hold(_) = permissions.gateway().judge(&call).unwrap() else {
+            panic!("held");
+        };
+        stalled::put(
+            &permissions,
+            &stalled::Stall {
+                run,
+                code: "t",
+                title: "t",
+                session: "s",
+                why: stalled::Why::Stuck,
+                blocked: &[],
+                turn: 1,
+            },
+        )
+        .unwrap();
+        approvals.present_held().await.unwrap();
+        let to: Vec<String> = slack.posts().into_iter().map(|p| p.0).collect();
+        assert_eq!(to, ["DM-U9", "DM-U9"]);
     }
 
     #[tokio::test]

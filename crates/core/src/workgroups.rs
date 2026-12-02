@@ -333,6 +333,26 @@ impl Workgroups {
             .collect())
     }
 
+    /// The Slack workspaces the owner talks to `workgroup` through.
+    pub fn slack_workspaces(
+        store: &Store,
+        workgroup: impl AsRef<str>,
+    ) -> anyhow::Result<Vec<String>> {
+        let conn = store.conn();
+        let mut stmt =
+            conn.prepare("SELECT ref FROM workgroup_members WHERE workgroup = ?1 AND kind = ?2")?;
+        let channels = stmt
+            .query_map(
+                params![workgroup.as_ref(), MemberKind::Channel.as_str()],
+                |r| r.get::<_, String>(0),
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(channels
+            .into_iter()
+            .filter_map(|c| c.strip_prefix("slack:").map(str::to_owned))
+            .collect())
+    }
+
     /// The workgroup a request through a channel starts in: the channel's only
     /// workgroup, or `all` when it is in none or several.
     pub fn workgroup_for_channel(&self, channel: impl AsRef<str>) -> anyhow::Result<String> {

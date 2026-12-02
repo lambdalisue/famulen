@@ -367,6 +367,24 @@ impl Store {
         })
     }
 
+    /// The workgroup the turn of the input a call was made for ran under, by
+    /// its [`Store::call_origin`]; empty when it never ran.
+    pub fn workgroup_of_origin(&self, origin: &str) -> anyhow::Result<String> {
+        let Ok(id) = origin.parse::<i64>() else {
+            return Ok(String::new());
+        };
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT workgroup FROM inputs WHERE id = ?1",
+                params![id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten()
+            .unwrap_or_default())
+    }
+
     pub fn running(&self) -> anyhow::Result<Option<Turn>> {
         Ok(self
             .conn()
