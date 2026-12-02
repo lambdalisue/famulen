@@ -130,11 +130,7 @@
   .msg.aide .meta .reply { margin-left: auto; }
   body.chat-open .chat #approvals:has(> :not([hidden])) { display: flex; }
   body.chat-open .chat .asked-home > #approvals { flex: 0 1000 auto; min-height: 0; max-height: 35%; scroll-padding-bottom: 64px; }
-  /* Where something new is said, it is added past what waits. */
-  .said > #approvals { order: 1; max-height: none; overflow: visible; padding: 0; }
-  .messages { --below: var(--s4); }
   .thread-said { --below: var(--s3); overflow-anchor: none; }
-  /* What scrolls keeps its padding below what sticks, so what sticks goes down over it. */
   body.chat-open .chat #approvals .asked-in > .row { position: sticky; bottom: calc(-1 * var(--below, 10px)); z-index: 1; margin: 0 -14px -14px; padding: 10px 14px; background: var(--aide); border-top: 1px solid var(--aide-line); border-radius: 0 0 var(--r-lg) var(--r-lg); }
   /* What is said gives way first, then the box scrolls inside, so that it ends over the keyboard. */
   body.chat-open .chat .composer { flex: 0 1 auto; min-height: 0; overflow-y: auto; }

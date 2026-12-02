@@ -391,13 +391,14 @@ export default function Chat(props: { open: boolean; setOpen: (open: boolean) =>
   holdPageBehind({ over: () => column, on: () => props.open && narrow() });
   let home!: HTMLDivElement;
   let asked!: HTMLDivElement;
-  // On a narrow screen what waits is read in one scroll with what is said. It is
-  // moved rather than drawn again there, which keeps what was begun in it.
+  // What waits is read in one scroll with what is said, not in a pane of its own
+  // that cuts a long one off. It is moved rather than drawn again there, which
+  // keeps what was begun in it.
   createEffect(() => {
     const at = place().kind;
-    const within =
-      at === "all" ? (root() === undefined ? "#messages" : ".thread-said") : at === "talk" || at === "notices" ? ".talk-said" : undefined;
-    const said = narrow() && within ? column?.querySelector(`${within} > .said`) : undefined;
+    const thread = narrow() && root() !== undefined;
+    const within = at === "all" ? (thread ? ".thread-said" : "#messages") : at === "talk" || at === "notices" ? ".talk-said" : undefined;
+    const said = within ? column?.querySelector(`${within} > .said`) : undefined;
     const to = said ?? home;
     if (asked.parentElement !== to) to.append(asked);
   });
