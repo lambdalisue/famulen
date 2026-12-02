@@ -173,3 +173,5 @@
 .dest .segs-item.on { background: var(--thumb); }
 .dest .segs-item:disabled { color: var(--muted); cursor: default; }
 .dest-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--t-sm); font-weight: 500; }
+.asked-read .disclosure-trigger { min-height: 28px; font-size: var(--t-sm); color: var(--muted); }
+.asked-read ul { margin: 4px 0 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 4px; font-size: var(--t-sm); line-height: 1.6; overflow-wrap: anywhere; }

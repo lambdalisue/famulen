@@ -436,6 +436,13 @@ impl Api {
                 .and_then(approvals::summary)
                 .unwrap_or_default()
                 .to_owned(),
+            read: ticket
+                .as_ref()
+                .map(approvals::read_list)
+                .unwrap_or_default()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
             // What is decided stands apart from the secretary's words.
             input: shown
                 .get("decides")

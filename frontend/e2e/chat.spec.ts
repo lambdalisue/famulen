@@ -79,6 +79,21 @@ test("a long call that waits is read in the conversation, with what was said bef
   await expect(page.getByTestId("approval")).toHaveCount(0);
 });
 
+test("a disclosure says in a line what was read, and folds the whole of it away", async ({ page }) => {
+  const summary = "送り先は公開のチャンネル #general。人に関わる記録や記憶 3 件（e2e甲、e2e乙 ほか）を読んだ。";
+  const read = ["人に関わる記録や記憶（3 件）：e2e甲、e2e乙、e2e丙"];
+  await page.route(/\/GetInbox$/, (route) =>
+    route.fulfill({ json: { approvals: [{ id: "951", tool: "mcp__slack__send_message", deed: "Slack に投稿する", summary, read, input: "{}", status: "pending", createdAt: "1700000000", conversation: "0" }] } }),
+  );
+  await visit(page, "/", /^ホーム/);
+  const card = page.getByTestId("approval");
+  await expect(card.locator(".asked")).toContainText("人に関わる記録や記憶 3 件（e2e甲、e2e乙 ほか）");
+  const list = card.getByTestId("approval-read");
+  await expect(list).toBeHidden();
+  await card.getByRole("button", { name: "読んだものをすべて見る" }).click();
+  await expect(list.locator("li")).toHaveText(["人に関わる記録や記憶（3 件）：e2e甲、e2e乙、e2e丙"]);
+});
+
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
   "base64",

@@ -243,6 +243,9 @@ message Approval {
   repeated ApprovalGiven given = 22;
   // The secretary's conversation it was asked in; 0 when it is of none.
   int64 conversation = 23;
+  // All that a disclosure says was read, a kind a line, when its summary
+  // leaves some out.
+  repeated string read = 25;
 }
 
 // One thing a held call is given.
