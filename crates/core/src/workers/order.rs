@@ -653,6 +653,37 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_task_delegated_to_the_agent_there_was_before_reads_its_directory_and_writes_nothing() {
+        let (tmp, r) = crate::records::testing::records("order-agent-directory");
+        let src = at("/src");
+        let fields = [
+            ("Runner", "direct"),
+            ("Directory", src.as_str()),
+            ("Worktree", "yes"),
+            ("Tools", "Read"),
+        ];
+        let task = r
+            .add(Writer::Secretary, TASKS, delegated("調べる", &fields))
+            .unwrap();
+        // Written before the agent was done away with.
+        let path = tmp.path().join(format!("records/tasks/{}.md", task.id));
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replace("Runner: direct", "Runner: agent")).unwrap();
+        let got = Order::of(&r.need(TASKS, &task.id).unwrap(), "task-1").unwrap();
+        assert_eq!(
+            (
+                got.runner,
+                got.directory.as_str(),
+                got.worktree,
+                got.reads_only()
+            ),
+            (Runner::Direct, src.as_str(), false, true),
+            "it reads the directory it was told of, in no workspace of its own"
+        );
+        assert_eq!(got.tools, ["Read"]);
+    }
+
+    #[test]
     fn a_worktree_turned_off_reads_as_one_left_out() {
         let (_tmp, r) = crate::records::testing::records("order-worktree");
         let fields = |worktree| {
