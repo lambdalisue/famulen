@@ -271,9 +271,7 @@ impl WorkerService for Api {
         let named = r.runner.trim();
         let runner = match named {
             "" => Runner::Adroit,
-            named => {
-                Runner::parse(named).ok_or_else(|| fail("a runner is adroit, agent or direct"))?
-            }
+            named => Runner::parse(named).ok_or_else(|| fail("a runner is adroit or direct"))?,
         };
         let trimmed = |text: &str| text.trim().to_owned();
         let order = Order {

@@ -17,17 +17,16 @@ message DelegateTaskRequest {
   // themselves: do not write how to finish, unless the owner asked otherwise
   // for this work, and then say that they did.
   string request = 2;
-  // Leave it empty for work on code unless the owner asked for one of these:
-  // Famulen then picks direct where it can run, else adroit when the owner
-  // connected Adroit.
+  // Leave it empty unless the owner asked for one of these: Famulen then runs
+  // it directly where it can, else in adroit when the owner connected Adroit.
+  // direct: the agent Famulen starts itself, for code and for anything else
+  // (investigating, writing up, writing to a service through a connection).
+  // It keeps a plan, asks the owner what needs their answer and waits. Given
+  // a directory in a checkout of jj, it works in a jj workspace it makes
+  // there; elsewhere, or with permissions read_only, it works in a directory
+  // of its own and only reads the directory it is given.
   // adroit: a session in the owner's Adroit, for code and for anything the
   // owner may want to watch or steer. Its start is asked of the owner.
-  // agent: a session of its own that uses only the tools and files handed to
-  // it, and asks the owner nothing unless it is told to wait.
-  // direct: Claude Code that Famulen starts itself to work on code, in a jj
-  // workspace it makes in the checkout of jj that holds the Directory; it asks
-  // the owner what needs their answer and waits. It needs a Directory in a
-  // checkout of jj, and is refused elsewhere.
   string runner = 3;
   // high, normal or low. What is high runs first, then what is due sooner,
   // then the oldest.
@@ -38,31 +37,43 @@ message DelegateTaskRequest {
   // The codes or ids of the tasks that must be over before it starts.
   repeated string blocked_by = 7;
   repeated string workgroups = 8;
-  // The directory to work in, as an absolute path. adroit needs one; an agent
-  // reads files nowhere else.
+  // The directory to work in, as an absolute path. adroit needs one; direct
+  // works in a workspace in it when it is in a checkout of jj, and otherwise
+  // only reads it. Leave it empty for work that touches no files of the
+  // owner's.
   string directory = 9;
-  // For adroit: work in a new worktree, from this revision if given. Use one
-  // unless the owner or the project says otherwise.
+  // Whether it works in a new worktree, or a jj workspace, of its own, from
+  // base if given. For adroit: use one unless the owner or the project says
+  // otherwise. For direct: a workspace is made anyway when the directory is
+  // in a checkout of jj and it does not read only; true demands one.
   bool worktree = 10;
   string base = 11;
   // For adroit: claude, codex, pi or opencode, and its model.
   string agent = 12;
   string model = 13;
-  // For adroit: read_only to investigate without changing anything.
+  // read_only to investigate without changing anything. Run directly, such
+  // work has no workspace and only reads the directory.
   string permissions = 14;
   // For adroit: the connection, when several Adroits are connected.
   string connection = 15;
-  // For agent and direct: the tools it may use, named as you call them: Read, Grep, Glob,
-  // WebSearch, WebFetch, mcp__<connection>__<tool>. Those that would be asked
-  // of the owner are refused to it, and Famulen's own are never handed over.
+  // For direct: the tools it may use besides asking the owner and keeping its
+  // plan, named as you call them: Read, Grep, Glob, Write, Edit, Bash,
+  // WebSearch, WebFetch, mcp__<connection>__<tool>. It is handed only those
+  // named; naming none hands it every built-in one. Work in a workspace
+  // naming only connections' tools has every built-in one besides. Name
+  // only what the work needs, above all for work that reads what others
+  // wrote. A built-in tool that needs the
+  // owner's approval waits for it; a connection's tool that would be asked
+  // of the owner is refused to it unless it waits, and Famulen's own are
+  // never handed over.
   repeated string tools = 16;
-  // For agent and direct: the files of the notebook it may read, as paths in
+  // For direct: the files of the notebook it may read, as paths in
   // the notebook or wiki links, with a Notebook of named or more. Hand over only what the work needs.
   repeated string files = 17;
-  // For agent and direct: whether a connection's tool that needs the owner's
+  // For direct: whether a connection's tool that needs the owner's
   // approval is held until they answer, instead of being refused.
   bool wait = 18;
-  // For agent and direct: how much of the notebook it reads: none, excerpt
+  // For direct: how much of the notebook it reads: none, excerpt
   // (only what the request quotes), named (the files above; the default),
   // search (also the records of the kinds in search) or propose (also
   // proposing what you may write). Use search or propose only when the owner
@@ -95,7 +106,7 @@ message WorkerRun {
   string task = 2;
   string code = 3;
   string title = 4;
-  // adroit, agent or direct.
+  // adroit or direct.
   string runner = 5;
   // starting, asking (for the owner's approval), running, waiting (the
   // session waits for the owner), idle (the session ended its turn with its
@@ -431,7 +442,7 @@ service WorkerService {
   // failed, was not approved, or fell short of its request. Change its notes
   // first when the request needs more.
   rpc RetryDelegated(ByName) returns (Record);
-  // Cancel a delegated task, by its code or id. An agent is stopped; an
+  // Cancel a delegated task, by its code or id. Work run directly is stopped; an
   // Adroit session is left running for the owner, or end_session.
   rpc CancelDelegated(ByName) returns (Record);
   // Give a run's session the owner's answer to what it waits on them for.

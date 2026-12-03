@@ -238,7 +238,72 @@ async fn work_run_directly_waits_for_the_owner_in_a_workspace_of_its_own_and_end
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn work_run_directly_is_refused_outside_a_checkout_of_jj() {
+async fn work_without_a_workspace_asks_the_owner_in_a_directory_of_its_own_and_ends() {
+    let dir = TempDir::new("pool-direct-plain");
+    let plain = dir.path().join("notes");
+    std::fs::create_dir_all(&plain).unwrap();
+    let (app, _, task) = agent_app(
+        &dir,
+        &ASKS_THE_OWNER.replace("DIR", &dir.path().display().to_string()),
+        &[
+            ("Runner", "direct"),
+            ("Directory", &plain.display().to_string()),
+        ],
+    );
+    let pool = Pool::new(app.clone(), Arc::new(Real::new(app.clone())));
+
+    until(&pool, "asked to use the shell", || {
+        app.workers.runs.recent(1).unwrap()[0].state == State::Waiting
+    })
+    .await;
+    let run = app.workers.runs.recent(1).unwrap().remove(0);
+    let workdir = crate::workers::agent::workdir(&app, run.id);
+    assert_eq!(
+        read(&dir, "cwd").trim(),
+        workdir.canonicalize().unwrap().display().to_string()
+    );
+    assert!(
+        read(&dir, "args").contains("--session-id "),
+        "its conversation is kept to be gone on with: {}",
+        read(&dir, "args")
+    );
+    assert!(!plain.join(".claude").exists(), "no workspace is made");
+    let asked = direct_question(&app, &run).expect("a question");
+    app.gateway
+        .answer_ticket(asked.ticket, Answer::Approve)
+        .await
+        .unwrap();
+    until(&pool, "asked its user", || {
+        direct_question(&app, &app.workers.runs.get(run.id).unwrap().unwrap())
+            .is_some_and(|q| q.id == "r2")
+    })
+    .await;
+    answer_direct(
+        &app,
+        run.id,
+        "r2",
+        crate::approvals::Answer::Approve,
+        vec!["A".into()],
+    )
+    .await
+    .unwrap();
+    until(&pool, "over", || {
+        app.workers.runs.open().unwrap().is_empty()
+    })
+    .await;
+    assert!(
+        read(&dir, "second").contains("\"A\""),
+        "{}",
+        read(&dir, "second")
+    );
+    let run = app.workers.runs.get(run.id).unwrap().unwrap();
+    assert_eq!(run.outcome, Some(Outcome::Done));
+    let status = app.records.need(TASKS, &task).unwrap().body.value("Status");
+    assert_eq!(status.as_deref(), Some("done"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_asking_for_a_workspace_is_refused_outside_a_checkout_of_jj() {
     let dir = TempDir::new("pool-direct-refused");
     let plain = dir.path().join("src");
     std::fs::create_dir_all(&plain).unwrap();
@@ -248,6 +313,7 @@ async fn work_run_directly_is_refused_outside_a_checkout_of_jj() {
         &[
             ("Runner", "direct"),
             ("Directory", &plain.display().to_string()),
+            ("Worktree", "yes"),
         ],
     );
     pool.tick().await.unwrap();

@@ -95,11 +95,13 @@ pub(super) fn start_reasons(order: &Order) -> Vec<&'static str> {
     .collect()
 }
 
-/// The tools work of `order` is started with. Run directly, naming only
-/// connections' tools takes none of its own away; work given the notebook has
-/// the web only when it is named.
-pub(super) fn handed_tools(order: &Order, direct: bool) -> Vec<String> {
-    if !direct || !order.tools.iter().all(|t| split_tool(t).is_some()) {
+/// The tools work of `order` is started with: those it names. Work in a
+/// `workspace` is to change code, and naming only connections' tools takes
+/// none of its own away; other work naming nothing has all of its own. Work
+/// given the notebook has the web only when it is named.
+pub(super) fn handed_tools(order: &Order, workspace: bool) -> Vec<String> {
+    let builtins_named = !order.tools.iter().all(|t| split_tool(t).is_some());
+    if builtins_named || !workspace && !order.tools.is_empty() {
         return order.tools.clone();
     }
     let given = given(order);

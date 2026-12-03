@@ -12,7 +12,7 @@ test("a delegated task waits while paused, runs once let go, and its end reaches
   const t = await call<{ id: string; code: string }>(request, "WorkerService", "DelegateTask", {
     title: "相場を調べる",
     request: "椅子の相場を調べて書く。",
-    runner: "agent",
+    runner: "direct",
     tools: ["WebSearch"],
     priority: "high",
   });
@@ -53,7 +53,7 @@ test("the owner delegates a task on its page, sees what is missing, and cancels 
 
   await detail(page).getByRole("button", { name: "＋ 委ね方" }).click();
   await detail(page).getByLabel("項目を足す").last().selectOption("Runner");
-  await detail(page).getByLabel("委託先", { exact: true }).selectOption("agent");
+  await detail(page).getByLabel("委託先", { exact: true }).selectOption("direct");
   await expect(detail(page).getByRole("region", { name: "委託の様子" })).toContainText("一時停止中");
 
   await detail(page).getByRole("button", { name: "委託をやめる" }).click();
@@ -69,7 +69,7 @@ test("calling off a delegated task from its page calls off the delegation with i
   const t = await call<{ id: string }>(request, "WorkerService", "DelegateTask", {
     title: "要らなくなった委託",
     request: "棚の寸法を調べて書く。",
-    runner: "agent",
+    runner: "direct",
   });
   await visit(page, `/tasks?id=${t.id}`, "タスク · 要らなくなった委託");
   await expect(detail(page).getByRole("region", { name: "委託の様子" })).toContainText("一時停止中");
@@ -87,7 +87,7 @@ test("what keeps a delegated task from starting is told, and none has a place wh
   await settle(request, false);
   const first = await record(request, "tasks", "先に済ませる仕事", {});
   const delegate = (title: string, more: Record<string, unknown>) =>
-    call<{ id: string }>(request, "WorkerService", "DelegateTask", { title, request: "調べる。", runner: "agent", ...more });
+    call<{ id: string }>(request, "WorkerService", "DelegateTask", { title, request: "調べる。", runner: "direct", ...more });
   const made = [await delegate("後の仕事", { blockedBy: [first.id] }), await delegate("先の日の仕事", { start: dayFromToday(3) })];
   await visit(page, "/tasks?tab=delegated", "タスク · 委託");
   const held = page.getByRole("region", { name: "始まりを待っている" });
@@ -112,13 +112,13 @@ test("only the delegated tasks of the workgroup on screen are listed", async ({ 
   await settle(request, false, 1);
   const made: string[] = [];
   // It keeps the one slot until it is cancelled.
-  const busy = await call<{ id: string }>(request, "WorkerService", "DelegateTask", { title: "長い仕事", request: "e2e-hold", runner: "agent", workgroups: ["work"] });
+  const busy = await call<{ id: string }>(request, "WorkerService", "DelegateTask", { title: "長い仕事", request: "e2e-hold", runner: "direct", workgroups: ["work"] });
   made.push(busy.id);
   try {
     const states = async () => (await call<{ queue?: { state: string }[] }>(request, "WorkerService", "ListDelegated", { task: busy.id })).queue?.map((t) => t.state);
     await expect.poll(states).toEqual(["running"]);
     for (const [title, workgroup] of [["職場の調べもの", "work"], ["家の調べもの", "personal"]]) {
-      const t = await call<{ id: string }>(request, "WorkerService", "DelegateTask", { title, request: "調べる。", runner: "agent", workgroups: [workgroup] });
+      const t = await call<{ id: string }>(request, "WorkerService", "DelegateTask", { title, request: "調べる。", runner: "direct", workgroups: [workgroup] });
       made.push(t.id);
     }
     const list = "/tasks?tab=delegated";
@@ -279,7 +279,7 @@ test("the finish Famulen brings along is put in the owner's words, and back", as
 
 test("how far a delegated task got and what its worker writes are seen as it goes on", async ({ page, request }) => {
   await settle(request, false);
-  const t = await call<{ id: string }>(request, "WorkerService", "DelegateTask", { title: "長く調べる", request: "e2e-plan", runner: "agent" });
+  const t = await call<{ id: string }>(request, "WorkerService", "DelegateTask", { title: "長く調べる", request: "e2e-plan", runner: "direct" });
   await visit(page, `/tasks?tab=delegated&id=${t.id}`, /タスク/);
   await expect(detail(page).getByRole("list", { name: "予定" })).toContainText("書く");
   await expect(queued(page, "長く調べる").getByRole("progressbar")).toHaveAttribute("aria-valuenow", "50");
@@ -392,7 +392,7 @@ test.describe("a session that waits on the owner", () => {
 test("a worker's run is followed as it writes, each tool in its own part, and its plan as a tree and over time", async ({ page, request }) => {
   test.setTimeout(90_000);
   await settle(request, false);
-  const t = await call<{ id: string }>(request, "WorkerService", "DelegateTask", { title: "ログインを直す", request: "e2e-rich", runner: "agent" });
+  const t = await call<{ id: string }>(request, "WorkerService", "DelegateTask", { title: "ログインを直す", request: "e2e-rich", runner: "direct" });
   await visit(page, `/tasks?tab=delegated&id=${t.id}`, /タスク/);
   await detail(page).getByRole("link", { name: "「ログインを直す」の出力を見る" }).click();
   await expectView(page, "タスク · 委託 · ログインを直す");
@@ -447,7 +447,7 @@ test("a worker's run is followed as it writes, each tool in its own part, and it
 test("work run directly shows how its finishing stands and is told more while its agent works", async ({ page, request }) => {
   await settle(request, true);
   const title = "直接の直しもの";
-  const t = await call<{ id: string }>(request, "WorkerService", "DelegateTask", { title, request: "read", runner: "agent" });
+  const t = await call<{ id: string }>(request, "WorkerService", "DelegateTask", { title, request: "read", runner: "direct" });
   let stage = "implementing";
   await page.route(/WorkerService\/ListDelegated$/, async (route) => {
     const response = await route.fetch();

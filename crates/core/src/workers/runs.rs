@@ -184,7 +184,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Run> {
         state: State::parse(&row.get::<_, String>(2)?),
         attempt: row.get(3)?,
         tries: row.get(4)?,
-        order: serde_json::from_str(&spec).map_err(|e| {
+        order: Order::kept(&spec).map_err(|e| {
             rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, e.into())
         })?,
         session: row.get(6)?,
@@ -626,7 +626,7 @@ pub(super) mod tests {
     #[test]
     fn a_task_has_one_open_run_at_most() {
         let runs = Runs::new(Store::open_in_memory().unwrap());
-        let order = order(Runner::Agent);
+        let order = order(Runner::Direct);
         let run = runs.begin("t", &order).unwrap();
         assert!(runs.begin("t", &order).is_err());
         runs.ending(run.id, Outcome::Done, "r").unwrap();
@@ -662,7 +662,7 @@ pub(super) mod tests {
     #[test]
     fn attempts_are_counted_only_over_interruptions() {
         let runs = Runs::new(Store::open_in_memory().unwrap());
-        let order = order(Runner::Agent);
+        let order = order(Runner::Direct);
         for (outcome, next) in [
             (Outcome::Interrupted, 2),
             (Outcome::Failed, 1),

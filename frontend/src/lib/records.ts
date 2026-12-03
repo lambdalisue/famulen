@@ -263,7 +263,6 @@ const CHOICES: { [value: string]: string } = {
   secretary: "秘書",
   worker: "委託",
   adroit: "Adroit",
-  agent: "手代",
   direct: "直接",
   default: "ふつう",
   read_only: "読むだけ",

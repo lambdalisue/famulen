@@ -29,6 +29,10 @@ pub const HANDABLE: &[&str] = &[
     "TodoWrite",
 ];
 
+/// The built-in tool a worker that is to have none of its own is handed:
+/// one that reaches nothing but the agent's own list of steps.
+pub const NOTHING_BUILT_IN: &str = "TodoWrite";
+
 /// Whether a tool may be handed to a worker: a built-in of [`HANDABLE`], or a
 /// connection's, by a well-formed name, that is not Famulen's own.
 pub fn may_hand(tool: &str) -> bool {
@@ -101,11 +105,8 @@ pub enum Runner {
     /// A session in the owner's Adroit.
     #[default]
     Adroit,
-    /// An agent CLI session Famulen starts, with nothing but the tools and
-    /// files handed to it.
-    Agent,
-    /// The agent the work's model runs on, started by Famulen itself to work
-    /// on code in a workspace of its own, in any checkout of jj.
+    /// The agent the work's model runs on, started by Famulen itself, in a
+    /// jj workspace of its own when it has one.
     Direct,
 }
 
@@ -113,18 +114,17 @@ impl Runner {
     pub fn as_str(self) -> &'static str {
         match self {
             Runner::Adroit => "adroit",
-            Runner::Agent => "agent",
             Runner::Direct => "direct",
         }
     }
 
     /// Whether Famulen runs the agent itself, under an executor.
     pub fn runs_here(self) -> bool {
-        matches!(self, Runner::Agent | Runner::Direct)
+        self == Runner::Direct
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        [Runner::Adroit, Runner::Agent, Runner::Direct]
+        [Runner::Adroit, Runner::Direct]
             .into_iter()
             .find(|r| r.as_str() == text)
     }
@@ -133,11 +133,14 @@ impl Runner {
     pub fn label(self) -> &'static str {
         match self {
             Runner::Adroit => "Adroit",
-            Runner::Agent => "手代",
             Runner::Direct => "直接",
         }
     }
 }
+
+/// The permissions of work that reads and changes nothing. Run directly, it
+/// has no workspace.
+pub const READ_ONLY: &str = "read_only";
 
 /// A delegated task as a run takes it: kept with the run, so that what the
 /// owner approved is what is started.
@@ -179,9 +182,17 @@ pub struct Order {
     pub finish: String,
 }
 
+fn sha_of(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 impl Order {
-    /// What `task` orders, or why it cannot be run as it is written.
-    pub fn of(task: &Record, code: &str) -> anyhow::Result<Self> {
+    /// What `task` says it orders as it is written, unchecked; and whether it
+    /// was delegated to the agent there was before.
+    fn as_written(task: &Record, code: &str) -> anyhow::Result<(Self, bool)> {
         let section = sections(task)
             .into_iter()
             .find(|s| s.name.eq_ignore_ascii_case(DELEGATION))
@@ -206,8 +217,14 @@ impl Order {
                 .filter(|v| !v.is_empty())
                 .collect()
         };
-        let runner = Runner::parse(&text("Runner"))
-            .context("its Delegation names no Runner: adroit, agent or direct")?;
+        // A task delegated to the agent there was before runs directly.
+        let (runner, legacy) = match text("Runner").as_str() {
+            "agent" => (Runner::Direct, true),
+            named => (
+                Runner::parse(named).context("its Delegation names no Runner: adroit or direct")?,
+                false,
+            ),
+        };
         let order = Self {
             code: code.to_owned(),
             title: task.title(),
@@ -238,12 +255,104 @@ impl Order {
             search: list("Search"),
             finish: String::new(),
         };
+        Ok((order, legacy))
+    }
+
+    /// What `task` orders, or why it cannot be run as it is written.
+    pub fn of(task: &Record, code: &str) -> anyhow::Result<Self> {
+        let (order, legacy) = Self::as_written(task, code)?;
+        let order = if legacy {
+            order.run_as_the_agent_ran()
+        } else {
+            order
+        };
         order.check()?;
         Ok(order)
     }
 
+    /// What `task` orders as it is written, the agent there was before read
+    /// as it ran, whether or not it could be run so.
+    pub fn as_ordered(task: &Record) -> anyhow::Result<Self> {
+        let (order, legacy) = Self::as_written(task, "")?;
+        Ok(if legacy {
+            order.run_as_the_agent_ran()
+        } else {
+            order
+        })
+    }
+
+    /// What told the order of a task delegated to the agent there was before
+    /// from another, when it was delegated; none for any other task.
+    pub fn agent_digest(task: &Record) -> anyhow::Result<Option<String>> {
+        let (order, legacy) = Self::as_written(task, "")?;
+        if !legacy {
+            return Ok(None);
+        }
+        // Kept as it was kept then, the runner named as it was named.
+        let written = order.digested()?.replacen(
+            &format!("\"runner\":\"{}\"", Runner::Direct.as_str()),
+            "\"runner\":\"agent\"",
+            1,
+        );
+        Ok(Some(sha_of(written.as_bytes())))
+    }
+
+    /// An order as a run keeps it.
+    pub fn kept(text: &str) -> serde_json::Result<Self> {
+        let mut kept: serde_json::Value = serde_json::from_str(text)?;
+        let legacy = kept["runner"] == "agent";
+        if legacy {
+            kept["runner"] = Runner::Direct.as_str().into();
+        }
+        let order: Self = serde_json::from_value(kept)?;
+        Ok(if legacy {
+            order.run_as_the_agent_ran()
+        } else {
+            order
+        })
+    }
+
+    /// An order for the agent there was before, run directly as that agent
+    /// ran: without a workspace, reading its directory, and with no tool it
+    /// was not handed.
+    fn run_as_the_agent_ran(self) -> Self {
+        // Naming none would hand it every built-in tool.
+        let tools = if self.tools.is_empty() {
+            vec![NOTHING_BUILT_IN.to_owned()]
+        } else {
+            self.tools
+        };
+        // The agent ran on the model assigned to the worker and ignored what
+        // only Adroit uses; kept, those would refuse a run that ran before.
+        Self {
+            runner: Runner::Direct,
+            worktree: false,
+            permissions: READ_ONLY.to_owned(),
+            tools,
+            connection: String::new(),
+            agent: String::new(),
+            model: String::new(),
+            ..self
+        }
+    }
+
+    /// Whether Adroit is asked for a worktree of its own.
+    pub fn in_adroit_worktree(&self) -> bool {
+        self.runner == Runner::Adroit && self.worktree
+    }
+
+    /// Whether it reads and changes nothing.
+    pub fn reads_only(&self) -> bool {
+        self.permissions == READ_ONLY
+    }
+
     /// What tells this order from another: all that is done, and where.
     pub fn digest(&self) -> anyhow::Result<String> {
+        Ok(sha_of(self.digested()?.as_bytes()))
+    }
+
+    /// What of it is told apart, as it is digested.
+    fn digested(&self) -> anyhow::Result<String> {
         let same = Self {
             code: String::new(),
             title: String::new(),
@@ -251,8 +360,7 @@ impl Order {
             finish: String::new(),
             ..self.clone()
         };
-        let digest = Sha256::digest(serde_json::to_vec(&same)?);
-        Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+        Ok(serde_json::to_string(&same)?)
     }
 
     /// The section of a task that orders this.
@@ -342,11 +450,19 @@ impl Order {
                 !self.directory.is_empty(),
                 "a task for Adroit needs a Directory"
             ),
-            Runner::Agent => self.check_tools()?,
             Runner::Direct => {
                 anyhow::ensure!(
-                    !self.directory.is_empty(),
-                    "a task run directly needs a Directory"
+                    !self.worktree || !self.directory.is_empty(),
+                    "a workspace is made in the checkout of jj that holds the Directory, and no Directory is named"
+                );
+                anyhow::ensure!(
+                    !(self.worktree && self.reads_only()),
+                    "work that reads only is given no workspace"
+                );
+                anyhow::ensure!(
+                    matches!(self.permissions.as_str(), "" | "default" | READ_ONLY),
+                    "Permissions is default or read_only, not {}",
+                    self.permissions
                 );
                 anyhow::ensure!(
                     self.agent.is_empty() || self.agent == "claude",
@@ -354,9 +470,7 @@ impl Order {
                     self.agent
                 );
                 for (field, set) in [
-                    ("Worktree", self.worktree),
                     ("Connection", !self.connection.is_empty()),
-                    ("Permissions", !self.permissions.is_empty()),
                     ("Agent model", !self.model.is_empty()),
                 ] {
                     anyhow::ensure!(!set, "{field} is for Adroit, not for work run directly");
@@ -448,7 +562,7 @@ pub(super) mod tests {
             delegated(
                 "調べる",
                 &[
-                    ("Runner", "agent"),
+                    ("Runner", "direct"),
                     ("Tools", "Read, mcp__mail__search_threads"),
                     ("Files", &files),
                 ],
@@ -472,7 +586,7 @@ pub(super) mod tests {
             code: "task-1".into(),
             title: "直す".into(),
             workgroup: crate::workgroups::ALL.into(),
-            runner: Runner::Agent,
+            runner: Runner::Direct,
             request: "Do it.".into(),
             directory: at("/src"),
             tools: vec!["Read".into(), "mcp__mail__search".into()],
@@ -510,6 +624,53 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_run_kept_for_the_agent_there_was_before_runs_directly_with_what_it_was_handed() {
+        let kept = |runner: &str, tools: &[&str]| {
+            let mut order = serde_json::to_value(Order {
+                tools: tools.iter().map(|t| (*t).to_owned()).collect(),
+                ..Order::default()
+            })
+            .unwrap();
+            order["runner"] = runner.into();
+            Order::kept(&order.to_string()).unwrap()
+        };
+        let got = kept("agent", &["mcp__mail__search"]);
+        assert_eq!(
+            (got.runner, got.permissions.as_str(), got.tools),
+            (
+                Runner::Direct,
+                READ_ONLY,
+                vec!["mcp__mail__search".to_owned()]
+            ),
+            "it reads only, and is handed what it was handed"
+        );
+        assert_eq!(
+            kept("agent", &[]).tools,
+            [NOTHING_BUILT_IN],
+            "one handed nothing is handed none of the built-in tools"
+        );
+        assert_eq!(kept("direct", &[]).permissions, "");
+    }
+
+    #[test]
+    fn a_worktree_turned_off_reads_as_one_left_out() {
+        let (_tmp, r) = crate::records::testing::records("order-worktree");
+        let fields = |worktree| {
+            [
+                ("Runner", "direct"),
+                ("Directory", "/src"),
+                ("Worktree", worktree),
+            ]
+        };
+        let off = order(&r, delegated("x", &fields("no"))).unwrap();
+        let unsaid = order(&r, delegated("x", &fields(""))).unwrap();
+        assert!(!off.worktree);
+        assert_eq!(off.digest().unwrap(), unsaid.digest().unwrap());
+        let written = serde_json::to_string(&off).unwrap();
+        assert!(written.contains("\"worktree\":false"), "{written}");
+    }
+
+    #[test]
     fn an_order_that_says_nothing_of_the_notebook_keeps_its_digest() {
         let written = serde_json::to_string(&Order::default()).unwrap();
         assert!(!written.contains("notebook") && !written.contains("search"));
@@ -526,37 +687,41 @@ pub(super) mod tests {
                 "an absolute path",
             ),
             (
-                &[("Runner", "agent"), ("Tools", "mcp__famulen__save_record")][..],
+                &[("Runner", "direct"), ("Tools", "mcp__famulen__save_record")][..],
                 "never handed",
             ),
             (
-                &[("Runner", "agent"), ("Tools", "Read, Task")][..],
+                &[("Runner", "direct"), ("Tools", "Read, Task")][..],
                 "never handed",
             ),
             (
-                &[("Runner", "agent"), ("Tools", "default")][..],
+                &[("Runner", "direct"), ("Tools", "default")][..],
                 "never handed",
             ),
             (
-                &[("Runner", "agent"), ("Tools", "Read Bash")][..],
+                &[("Runner", "direct"), ("Tools", "Read Bash")][..],
                 "never handed",
             ),
             (
-                &[("Runner", "agent"), ("Tools", "mcp__mail__a b")][..],
+                &[("Runner", "direct"), ("Tools", "mcp__mail__a b")][..],
                 "never handed",
             ),
-            (&[("Runner", "direct")][..], "needs a Directory"),
             (
-                &[("Runner", "adroit"), ("Directory", "/src"), ("Wait", "yes")][..],
-                "runs itself",
+                &[("Runner", "direct"), ("Worktree", "yes")][..],
+                "no Directory is named",
             ),
             (
                 &[
                     ("Runner", "direct"),
                     ("Directory", "/src"),
                     ("Worktree", "yes"),
+                    ("Permissions", "read_only"),
                 ][..],
-                "for Adroit",
+                "given no workspace",
+            ),
+            (
+                &[("Runner", "adroit"), ("Directory", "/src"), ("Wait", "yes")][..],
+                "runs itself",
             ),
             (
                 &[
@@ -576,23 +741,23 @@ pub(super) mod tests {
             ),
             (
                 &[
-                    ("Runner", "agent"),
+                    ("Runner", "direct"),
                     ("Notebook", "excerpt"),
                     ("Files", "memory/core.md"),
                 ][..],
                 "named",
             ),
             (
-                &[("Runner", "agent"), ("Notebook", "search")][..],
+                &[("Runner", "direct"), ("Notebook", "search")][..],
                 "needs Search",
             ),
             (
-                &[("Runner", "agent"), ("Search", "tasks")][..],
+                &[("Runner", "direct"), ("Search", "tasks")][..],
                 "search or propose",
             ),
             (
                 &[
-                    ("Runner", "agent"),
+                    ("Runner", "direct"),
                     ("Notebook", "search"),
                     ("Search", "../memory"),
                 ][..],
@@ -602,7 +767,7 @@ pub(super) mod tests {
             let error = order(&r, delegated("x", fields)).unwrap_err().to_string();
             assert!(error.contains(why), "{error}");
         }
-        let mut empty = delegated("x", &[("Runner", "agent")]);
+        let mut empty = delegated("x", &[("Runner", "direct")]);
         empty.notes = None;
         assert!(order(&r, empty).is_err(), "a request is needed");
     }

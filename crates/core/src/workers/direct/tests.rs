@@ -66,7 +66,9 @@ fn a_run_works_in_a_workspace_of_its_own_named_as_delegated_worktrees_are() {
     let runs = super::super::Runs::new(crate::store::Store::open_in_memory().unwrap());
     let run = runs.begin("t", &order(&checkout.join("api"))).unwrap();
     let store = crate::store::Store::open_in_memory().unwrap();
-    let place = super::place(&fenced(), &run, &store, None).unwrap();
+    let place = super::place(&fenced(), &run, &store, None)
+        .unwrap()
+        .unwrap();
     let name = format!("task-ab12cd-run{}", run.id);
     assert_eq!(place.name, name);
     assert_eq!(
@@ -74,6 +76,43 @@ fn a_run_works_in_a_workspace_of_its_own_named_as_delegated_worktrees_are() {
         checkout.join(".claude/worktrees").join(&name)
     );
     assert_eq!(place.directory, place.workspace.join("api"));
+}
+
+#[test]
+fn a_workspace_is_made_where_it_is_asked_for_or_the_directory_is_in_a_checkout_of_jj_unless_it_reads_only()
+ {
+    let dir = TempDir::new("direct-workspaced");
+    let checkout = checkout(&dir);
+    let plain = dir.path().join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let with = |directory: &Path, worktree, permissions: &str| Order {
+        worktree,
+        permissions: permissions.into(),
+        ..order(directory)
+    };
+    for (order, made) in [
+        (with(&checkout.join("api"), false, ""), true),
+        (with(&checkout.join("api"), false, "read_only"), false),
+        (with(&plain, false, "default"), false),
+        (with(&plain, true, ""), true),
+        (with(Path::new(""), false, ""), false),
+    ] {
+        assert_eq!(workspaced(&order), made, "{order:?}");
+    }
+
+    let runs = super::super::Runs::new(crate::store::Store::open_in_memory().unwrap());
+    let store = crate::store::Store::open_in_memory().unwrap();
+    let run = runs.begin("t", &with(&plain, false, "")).unwrap();
+    assert_eq!(super::place(&fenced(), &run, &store, None).unwrap(), None);
+    let run = runs
+        .begin("u", &with(&checkout.join("api"), false, ""))
+        .unwrap();
+    store.set_state(place_key(run.id), NO_PLACE).unwrap();
+    assert_eq!(
+        super::place(&fenced(), &run, &store, None).unwrap(),
+        None,
+        "one begun without a workspace goes on without one"
+    );
 }
 
 /// Put at `jj` a program that runs `script`.
@@ -268,7 +307,12 @@ fn a_run_that_begins_again_goes_on_in_the_workspace_the_run_cut_off_before_it_le
         ..first.clone()
     };
     let direct = fenced();
-    let name = |run: Run, cut| super::place(&direct, &run, &store, cut).unwrap().name;
+    let name = |run: Run, cut| {
+        super::place(&direct, &run, &store, cut)
+            .unwrap()
+            .unwrap()
+            .name
+    };
     assert_eq!(
         name(again(5, 2), Some(3)),
         "task-ab12cd-run3",
