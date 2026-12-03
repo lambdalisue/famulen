@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::support::{call, call_as, open, temp, try_call, watch};
 
 fn agent(title: &str) -> Value {
-    json!({ "title": title, "request": "調べて結果を書く", "runner": "agent", "tools": ["WebSearch"] })
+    json!({ "title": title, "request": "調べて結果を書く", "runner": "direct", "tools": ["WebSearch"] })
 }
 
 #[tokio::test]
@@ -64,10 +64,13 @@ async fn what_could_not_be_run_is_not_added() {
     let api = open(&dir);
     for bad in [
         json!({ "title": "x", "request": "y", "runner": "human" }),
-        json!({ "title": "x", "request": " ", "runner": "agent" }),
+        json!({ "title": "x", "request": "y", "runner": "agent" }),
+        json!({ "title": "x", "request": "y", "runner": "direct", "worktree": true }),
+        json!({ "title": "x", "request": "y", "runner": "direct", "directory": "/src", "worktree": true, "permissions": "read_only" }),
+        json!({ "title": "x", "request": " ", "runner": "direct" }),
         json!({ "title": "x", "request": "y", "runner": "adroit" }),
         json!({ "title": "x", "request": "y", "runner": "adroit", "directory": "src" }),
-        json!({ "title": "x", "request": "y", "runner": "agent", "tools": ["mcp__famulen__save_record"] }),
+        json!({ "title": "x", "request": "y", "runner": "direct", "tools": ["mcp__famulen__save_record"] }),
     ] {
         let (status, _) = try_call(&api, "WorkerService/DelegateTask", bad.clone()).await;
         assert_ne!(status, 200, "{bad}");
@@ -79,6 +82,30 @@ async fn what_could_not_be_run_is_not_added() {
     )
     .await;
     assert_eq!(tasks.get("records"), None, "{tasks}");
+}
+
+#[tokio::test]
+async fn work_named_to_no_runner_runs_directly_and_says_whether_it_has_a_workspace() {
+    let dir = temp();
+    let api = open(&dir);
+    let unsaid = call(
+        &api,
+        "WorkerService/DelegateTask",
+        json!({ "title": "調べる", "request": "調べて結果を書く" }),
+    )
+    .await;
+    let markdown = unsaid["markdown"].as_str().unwrap();
+    assert!(markdown.contains("- Runner: direct"), "{markdown}");
+    assert!(!markdown.contains("Worktree"), "{markdown}");
+
+    let none = call(
+        &api,
+        "WorkerService/DelegateTask",
+        json!({ "title": "読む", "request": "読んで書く", "permissions": "read_only" }),
+    )
+    .await;
+    let markdown = none["markdown"].as_str().unwrap();
+    assert!(markdown.contains("- Permissions: read_only"), "{markdown}");
 }
 
 #[tokio::test]
@@ -731,7 +758,7 @@ async fn a_run_is_watched_from_what_it_did_to_what_it_is_writing() {
 }
 
 #[tokio::test]
-async fn only_a_run_run_directly_can_be_told_more() {
+async fn a_run_whose_agent_is_not_at_work_cannot_be_told_more() {
     let dir = temp();
     let api = open(&dir);
     let run = agent_run(&api).await;
@@ -739,5 +766,5 @@ async fn only_a_run_run_directly_can_be_told_more() {
 
     let (status, body) = try_call(&api, "WorkerService/TellRun", more).await;
     assert_eq!(status.as_u16(), 400, "{body}");
-    assert!(body.to_string().contains("run directly"), "{body}");
+    assert!(body.to_string().contains("not at work"), "{body}");
 }

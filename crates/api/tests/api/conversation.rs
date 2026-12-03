@@ -225,7 +225,7 @@ async fn what_comes_back_later_is_said_in_the_thread_it_was_asked_in() {
         &api,
         "secretary",
         "WorkerService/DelegateTask",
-        json!({ "title": "調べる", "runner": "agent", "request": "調べて" }),
+        json!({ "title": "調べる", "runner": "direct", "request": "調べて" }),
     )
     .await;
     api.app().store.end_turn().unwrap();
@@ -451,7 +451,7 @@ async fn a_task_delegated_in_a_conversation_is_talked_of_there() {
         &api,
         "secretary",
         "WorkerService/DelegateTask",
-        json!({ "title": "調べる", "runner": "agent", "request": "調べて" }),
+        json!({ "title": "調べる", "runner": "direct", "request": "調べて" }),
     )
     .await;
     api.app().store.end_turn().unwrap();

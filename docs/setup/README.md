@@ -30,7 +30,7 @@ Slack のアプリに上げるアイコンは [brand/](../../brand/README.md) �
 
 ## Codex
 
-手代や直接の仕事を Codex で動かすときは、Famulen のデータの置き場所（`FAMULEN_DATA_DIR`）の下の `codex` に一度ログインしておく。主人がふだん使う Codex のログインや設定は使わない。コンテナの像には Codex を入れていないので、Codex を使えるのは Famulen を Codex の入ったマシンで直に動かすときだけ。
+手代の仕事を Codex で動かすときは、Famulen のデータの置き場所（`FAMULEN_DATA_DIR`）の下の `codex` に一度ログインしておく。主人がふだん使う Codex のログインや設定は使わない。コンテナの像には Codex を入れていないので、Codex を使えるのは Famulen を Codex の入ったマシンで直に動かすときだけ。
 
 ```sh
 CODEX_HOME=<データの置き場所>/codex codex login

@@ -8,11 +8,11 @@ use famulen_executor::Standing;
 use futures_util::future::BoxFuture;
 use tokio::task::AbortHandle;
 
-use super::adroit;
 use super::agent::{self, Finish, Job, ask_start};
 use super::order::Runner;
 use super::runs::{Run, State};
 use super::{Driving, Finishing, Next as FinishingNext, Seen, Stage};
+use super::{adroit, direct};
 use crate::app::App;
 
 /// How often an end is tried, and how long after one that failed.
@@ -363,7 +363,7 @@ impl Runners for Real {
         Box::pin(async move {
             match run.order.runner {
                 Runner::Adroit => adroit::begin(&self.app, run).await,
-                Runner::Agent | Runner::Direct => {
+                Runner::Direct => {
                     if let Some(ticket) = ask_start(&self.app, run).await? {
                         return Ok(Began::Asking(ticket));
                     }
@@ -385,7 +385,7 @@ impl Runners for Real {
         Box::pin(async move {
             match run.order.runner {
                 Runner::Adroit => adroit::find(&self.app, run).await,
-                Runner::Agent | Runner::Direct => self.find_agent(run).await,
+                Runner::Direct => self.find_agent(run).await,
             }
         })
     }
@@ -394,7 +394,7 @@ impl Runners for Real {
         Box::pin(async move {
             match run.order.runner {
                 Runner::Adroit => adroit::look(&self.app, run).await,
-                Runner::Agent | Runner::Direct => self.look_at_work(run).await,
+                Runner::Direct => self.look_at_work(run).await,
             }
         })
     }
@@ -407,7 +407,7 @@ impl Runners for Real {
         Box::pin(async move {
             match run.order.runner {
                 Runner::Adroit => adroit::go_on(&self.app, run, after).await,
-                Runner::Agent | Runner::Direct => {
+                Runner::Direct => {
                     anyhow::bail!("an agent has no session to go on")
                 }
             }
@@ -431,36 +431,25 @@ impl Runners for Real {
         }
         // Taken back here, not when it is cleared: ending it may take a while.
         agent::revoke(&self.app, run.id);
-        if run.order.runner == Runner::Direct {
-            let (app, run) = (self.app.clone(), run.id);
-            tokio::spawn(async move {
-                if let Err(error) = agent::stop_direct(&app, run, ended).await {
-                    tracing::warn!(run, %error, "could not end work run directly");
-                } else {
-                    return;
-                }
-                // What cannot be ended now is ended at the next start.
-                for _ in 0..CLEAR_TRIES {
-                    tokio::time::sleep(CLEAR_AGAIN).await;
-                    match agent::clear(&app, run).await {
-                        Ok(()) => return,
-                        Err(error) => tracing::warn!(run, %error, "could not end a worker"),
-                    }
-                }
-            });
-            return;
+        // What work without a workspace was handed and wrote is gone at once,
+        // whatever it takes to end it: nothing of it is left to the owner.
+        if direct::kept_place(&self.app.store, run.id).is_none() {
+            std::fs::remove_dir_all(agent::workdir(&self.app, run.id)).ok();
         }
-        // What it was handed is gone at once, whatever it takes to end it.
-        std::fs::remove_dir_all(agent::workdir(&self.app, run.id)).ok();
         let (app, run) = (self.app.clone(), run.id);
         tokio::spawn(async move {
+            if let Err(error) = agent::stop_direct(&app, run, ended).await {
+                tracing::warn!(run, %error, "could not end work run directly");
+            } else {
+                return;
+            }
             // What cannot be ended now is ended at the next start.
             for _ in 0..CLEAR_TRIES {
+                tokio::time::sleep(CLEAR_AGAIN).await;
                 match agent::clear(&app, run).await {
                     Ok(()) => return,
                     Err(error) => tracing::warn!(run, %error, "could not end a worker"),
                 }
-                tokio::time::sleep(CLEAR_AGAIN).await;
             }
         });
     }

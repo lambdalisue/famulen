@@ -33,7 +33,7 @@ fn order(notebook: Reading, files: &[&str], search: &[&str]) -> Order {
         workgroups: vec!["work".into()],
         files: files.iter().map(|f| (*f).to_owned()).collect(),
         search: search.iter().map(|f| (*f).to_owned()).collect(),
-        ..crate::workers::runs::tests::order(crate::workers::Runner::Agent)
+        ..crate::workers::runs::tests::order(crate::workers::Runner::Direct)
     }
 }
 
@@ -222,8 +222,29 @@ fn work_given_the_notebook_has_no_web_unless_it_is_named() {
         ..Order::default()
     };
     let web = |tools: Vec<String>| tools.iter().any(|t| t == "WebFetch" || t == "WebSearch");
-    assert!(web(handed_tools(&order("", ""), true)));
-    assert!(!web(handed_tools(&order("a.md", ""), true)));
+    assert!(web(handed_tools(&order("", ""), false)));
+    assert!(!web(handed_tools(&order("a.md", ""), false)));
     assert!(!web(handed_tools(&order("a.md", "mcp__mail__read"), true)));
-    assert!(web(handed_tools(&order("a.md", "Read, WebFetch"), true)));
+    assert!(web(handed_tools(&order("a.md", "Read, WebFetch"), false)));
+}
+
+#[test]
+fn work_without_a_workspace_naming_only_connections_tools_has_none_of_its_own() {
+    let order = |tools: &str| Order {
+        tools: listed(tools),
+        ..Order::default()
+    };
+    assert_eq!(
+        handed_tools(&order("mcp__mail__read"), false),
+        ["mcp__mail__read"],
+        "what reads others' words is handed no shell, files or web besides"
+    );
+    let code = handed_tools(&order("mcp__mail__read"), true);
+    assert!(
+        code.iter().any(|t| t == "Bash"),
+        "work on code has its own: {code:?}"
+    );
+    assert!(code.iter().any(|t| t == "mcp__mail__read"));
+    let nothing = handed_tools(&order(""), false);
+    assert!(nothing.iter().any(|t| t == "Read"), "{nothing:?}");
 }
