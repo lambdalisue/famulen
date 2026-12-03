@@ -161,7 +161,7 @@ fn start_call(app: &App, run: &Run) -> anyhow::Result<Call> {
         "prompt": super::finish::prompt(order),
         "name": session_name(&token(&order.code, run.id), &order.title),
     });
-    if order.worktree {
+    if order.in_adroit_worktree() {
         input["worktree"] = json!(true);
     }
     for (name, value) in [

@@ -18,8 +18,6 @@ use crate::records::{OWNER, Record, Records, SECRETARY, TASKS, is_over};
 pub fn with_default_runner(app: &App, order: Order) -> Order {
     let direct = Order {
         runner: Runner::Direct,
-        // Work run directly has a workspace of its own anyway.
-        worktree: false,
         ..order.clone()
     };
     let runs_directly = direct.check().is_ok() && fit(app, &direct).is_ok();
@@ -84,16 +82,58 @@ pub fn fit(app: &App, order: &Order) -> anyhow::Result<()> {
             );
         }
     }
-    if order.runner == super::Runner::Agent && !order.directory.is_empty() {
-        app.workers
-            .may_work_in(std::path::Path::new(&order.directory))?;
-    }
     if order.runner == super::Runner::Direct {
         use super::direct;
-        let (checkout, _) = direct::checkout(&app.workers.direct, order)?;
-        app.workers.may_work_in(&direct::worktrees(&checkout))?;
+        if direct::workspaced(order) {
+            let (checkout, _) = direct::checkout(&app.workers.direct, order)?;
+            app.workers.may_work_in(&direct::worktrees(&checkout))?;
+        } else if !order.directory.is_empty() {
+            app.workers
+                .may_work_in(std::path::Path::new(&order.directory))?;
+        }
     }
     Ok(())
+}
+
+/// Write each task delegated to the agent there was before as it runs now:
+/// directly, without a workspace, handed what that agent was. How many were
+/// written so. Who delegated each and from where is kept for it as it is
+/// written now.
+pub fn rewrite_agent_tasks(records: &Records, runs: &super::Runs) -> anyhow::Result<usize> {
+    let mut rewritten = 0;
+    for task in records.list(TASKS)? {
+        let to_agent = crate::records::sections(&task)
+            .into_iter()
+            .filter(|s| s.name.eq_ignore_ascii_case(super::order::DELEGATION))
+            .flat_map(|s| s.fields)
+            .any(|f| f.name.eq_ignore_ascii_case("Runner") && f.value.trim() == "agent");
+        if !is_delegated(&task) || !to_agent {
+            continue;
+        }
+        // One that could not be run as it was is left for the owner to mend.
+        let order = match Order::of(&task, "") {
+            Ok(order) => order,
+            Err(error) => {
+                tracing::warn!(task = task.id, %error, "a task delegated to the agent is left as it is");
+                continue;
+            }
+        };
+        let delegation = match Order::agent_digest(&task)? {
+            Some(digest) => runs.delegation(&task.id, &digest)?,
+            None => None,
+        };
+        let patch = crate::records::Patch {
+            sections: vec![order.section()],
+            ..Default::default()
+        };
+        let written = records.change(crate::notebook::Writer::Secretary, TASKS, &task.id, patch)?;
+        if let Some((by, workgroup)) = delegation {
+            let digest = Order::of(&written, "")?.digest()?;
+            runs.delegated(&task.id, &digest, &by, &workgroup)?;
+        }
+        rewritten += 1;
+    }
+    Ok(rewritten)
 }
 
 /// Keep who wrote a delegated task, and in which workgroup they did.
@@ -257,8 +297,57 @@ pub fn queue(app: &App, now: DateTime<Utc>) -> anyhow::Result<Vec<Queued>> {
 mod default_runner_tests {
     use super::*;
     use crate::connections::{Secret, Transport};
+    use crate::notebook::Writer;
     use crate::notebook::testing::TempDir;
     use crate::workers::Direct;
+
+    #[test]
+    fn a_task_delegated_to_the_agent_there_was_before_is_written_to_run_directly() {
+        let (tmp, records) = crate::records::testing::records("queue-agent");
+        let runs = super::super::Runs::new(crate::store::Store::open_in_memory().unwrap());
+        let delegated = |title: &str, tools: &str| {
+            let fields = [("Runner", "direct"), ("Tools", tools)];
+            let fields = if tools.is_empty() {
+                &fields[..1]
+            } else {
+                &fields[..]
+            };
+            let patch = super::super::order::tests::delegated(title, fields);
+            let task = records.add(Writer::Secretary, TASKS, patch).unwrap();
+            let path = tmp.path().join(format!("records/tasks/{}.md", task.id));
+            let text = std::fs::read_to_string(&path).unwrap();
+            std::fs::write(&path, text.replace("Runner: direct", "Runner: agent")).unwrap();
+            // Who delegated it was kept by what it ordered then.
+            let task = records.need(TASKS, &task.id).unwrap();
+            let then = Order::agent_digest(&task).unwrap().unwrap();
+            runs.delegated(&task.id, &then, SECRETARY, "work").unwrap();
+            task.id
+        };
+        let asks = delegated("尋ねる", "mcp__mail__search");
+        let bare = delegated("何も持たない", "");
+
+        assert_eq!(rewrite_agent_tasks(&records, &runs).unwrap(), 2);
+        let order = |id: &str| Order::of(&records.need(TASKS, id).unwrap(), "t").unwrap();
+        let read = order(&asks);
+        assert_eq!(
+            (read.runner, read.permissions.as_str(), read.tools.clone()),
+            (
+                Runner::Direct,
+                super::super::order::READ_ONLY,
+                vec!["mcp__mail__search".to_owned()]
+            )
+        );
+        assert_eq!(order(&bare).tools, [super::super::order::NOTHING_BUILT_IN]);
+        assert_eq!(
+            runs.delegation(&asks, &read.digest().unwrap()).unwrap(),
+            Some((SECRETARY.to_owned(), "work".to_owned())),
+            "who delegated it, and from where, is still known"
+        );
+        let text =
+            std::fs::read_to_string(tmp.path().join(format!("records/tasks/{asks}.md"))).unwrap();
+        assert!(text.contains("- Runner: direct"), "{text}");
+        assert_eq!(rewrite_agent_tasks(&records, &runs).unwrap(), 0, "once");
+    }
 
     #[test]
     fn work_on_code_runs_directly_by_default_and_in_adroit_only_where_it_cannot() {
@@ -303,7 +392,19 @@ mod default_runner_tests {
 
         let direct = chosen(&app, &order);
         assert_eq!(direct.runner, Runner::Direct);
-        assert!(!direct.worktree, "a run directly has a workspace anyway");
+        assert_eq!(
+            direct.worktree, order.worktree,
+            "a workspace is what was asked"
+        );
+        // Work in a directory of no checkout of jj, that asks for no
+        // workspace, runs directly without one.
+        let plain = Order {
+            directory: elsewhere.path().display().to_string(),
+            worktree: false,
+            ..order.clone()
+        };
+        assert_eq!(chosen(&app, &plain).runner, Runner::Direct);
+        assert!(!super::super::direct::workspaced(&plain));
         // Without Adroit, what cannot run directly is still told as direct, so
         // that it is refused with why.
         for other in &unfit {

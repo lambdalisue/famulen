@@ -189,7 +189,8 @@ fn an_agent_goes_on_and_what_it_wrote_and_asked_meanwhile_is_neither_lost_nor_do
     let mut b = Bench::new(
         "again",
         ASKS_ALONE,
-        &[("Runner", "agent"), ("Tools", "Read, Bash")],
+        // Bash is not handed, and is refused.
+        &[("Runner", "direct"), ("Tools", "Read")],
     );
     b.famulen().tick();
     b.famulen()
@@ -231,18 +232,40 @@ fn an_agent_goes_on_and_what_it_wrote_and_asked_meanwhile_is_neither_lost_nor_do
 fn what_needed_the_owner_is_told_whichever_famulen_refused_it() {
     let script = r#"#!/bin/sh
 read -r init; read -r ask
-echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}'
+echo '{"type":"control_request","request_id":"r1","request":{"subtype":"mcp_message","server_name":"slow","message":{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send","arguments":{}}}}}'
 read -r first; echo "$first" > DIR/first
 while [ ! -e DIR/alone ]; do sleep 0.05; done
 echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
 echo x > DIR/ended
 read -r never
 "#;
-    let mut b = Bench::new(
-        "again-unasked",
-        script,
-        &[("Runner", "agent"), ("Tools", "Bash")],
-    );
+    let dir = TempDir::new("again-unasked");
+    let here = dir.path().display().to_string();
+    let services = dir.path().join("gateway/services");
+    std::fs::create_dir_all(&services).unwrap();
+    let asks = SLOW.replace("send = \"allow\"", "send = \"confirm\"");
+    std::fs::write(services.join("slow.toml"), asks.replace("DIR", &here)).unwrap();
+    let runtime = Runtime::new().unwrap();
+    let task = runtime.block_on(async {
+        // A connection's tool that needs the owner is refused to work that
+        // does not wait.
+        let (app, _, task) = agent_app(
+            &dir,
+            &script.replace("DIR", &here),
+            &[("Runner", "direct"), ("Tools", "mcp__slow__send")],
+        );
+        app.gateway
+            .add_defined("slow", Default::default(), None)
+            .unwrap();
+        app.gateway.read_tools("slow").await.unwrap();
+        task
+    });
+    drop(runtime);
+    let mut b = Bench {
+        famulen: Some(Famulen::start(dir.path())),
+        dir,
+        task,
+    };
     b.famulen().tick();
     b.wait_for("first");
     b.stop_famulen();
@@ -252,9 +275,10 @@ read -r never
     b.famulen().until_over();
     let result = b.run().result;
     assert!(
-        result.contains("Not used") && result.contains("Bash"),
+        result.contains("Not used") && result.contains("mcp__slow__send"),
         "{result}"
     );
+    assert!(!b.at("calls").exists(), "it was not made");
 }
 
 /// A service whose one tool writes down that it was called, and takes long.
@@ -294,7 +318,7 @@ read -r never
         let (app, _, task) = agent_app(
             &dir,
             &script.replace("DIR", &here),
-            &[("Runner", "agent"), ("Tools", "mcp__slow__send")],
+            &[("Runner", "direct"), ("Tools", "mcp__slow__send")],
         );
         app.gateway
             .add_defined("slow", Default::default(), None)
@@ -358,7 +382,7 @@ fn an_agent_whose_task_was_cancelled_meanwhile_is_ended_and_leaves_nothing() {
     let mut b = Bench::new(
         "again-cancel",
         SLEEPS,
-        &[("Runner", "agent"), ("Files", "records/memos/README.md")],
+        &[("Runner", "direct"), ("Files", "records/memos/README.md")],
     );
     b.famulen().tick();
     let pid = b.wait_for("pid");
@@ -386,7 +410,7 @@ fn an_agent_whose_task_was_cancelled_meanwhile_is_ended_and_leaves_nothing() {
 
 #[test]
 fn what_no_open_run_wants_is_ended_when_famulen_starts() {
-    let mut b = Bench::new("again-sweep", SLEEPS, &[("Runner", "agent")]);
+    let mut b = Bench::new("again-sweep", SLEEPS, &[("Runner", "direct")]);
     b.famulen().tick();
     let pid = b.wait_for("pid");
     b.famulen().app.workers.runs.ended(1).unwrap();
@@ -399,7 +423,7 @@ fn what_no_open_run_wants_is_ended_when_famulen_starts() {
 
 #[test]
 fn an_agent_whose_executor_went_away_is_run_once_more() {
-    let mut b = Bench::new("again-gone", SLEEPS, &[("Runner", "agent")]);
+    let mut b = Bench::new("again-gone", SLEEPS, &[("Runner", "direct")]);
     b.famulen().tick();
     let (pid, parent) = (b.wait_for("pid"), b.wait_for("parent"));
     b.stop_famulen();
@@ -423,7 +447,7 @@ fn an_agent_whose_executor_went_away_is_run_once_more() {
 
 #[test]
 fn a_start_famulen_went_away_from_is_found_and_not_made_twice() {
-    let mut b = Bench::new("again-start", SLEEPS, &[("Runner", "agent")]);
+    let mut b = Bench::new("again-start", SLEEPS, &[("Runner", "direct")]);
     b.famulen().tick();
     b.wait_for("pid");
     let app = &b.famulen().app;

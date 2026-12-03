@@ -70,6 +70,14 @@ enum Wanted {
 
 /// Run the pool until Famulen stops.
 pub async fn run(app: App) {
+    match super::rewrite_agent_tasks(&app.records, &app.workers.runs) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(
+            n,
+            "tasks delegated to the agent there was before run directly now"
+        ),
+        Err(error) => tracing::warn!(%error, "could not rewrite the tasks delegated to the agent"),
+    }
     let real = Arc::new(Real::new(app.clone()));
     if let Err(error) = real.sweep().await {
         tracing::warn!(%error, "could not clear what earlier runs left");
@@ -725,7 +733,6 @@ impl Pool {
                 };
                 let on = match run.order.runner {
                     Runner::Adroit => format!("Adroit のセッション {session}"),
-                    Runner::Agent => "手代".to_owned(),
                     Runner::Direct => "直接".to_owned(),
                 };
                 // The run goes on whether or not this can be written; its

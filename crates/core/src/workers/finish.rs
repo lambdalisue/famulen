@@ -9,10 +9,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::order::{Order, Runner};
+use super::order::{Order, READ_ONLY, Runner};
 
 /// The permissions of a session that changes nothing.
-const READ_ONLY: &str = "read_only";
 /// How long Git may take to tell what a directory was cloned from.
 const GIT_TAKES: Duration = Duration::from_secs(5);
 
@@ -72,7 +71,8 @@ fn same(a: &str, b: &str) -> bool {
 /// The steps that finish `order`: those of the repository it works on, else
 /// those for any work. None for work that changes no code of the owner's.
 pub(super) async fn steps_for(own: &[Finish], order: &Order) -> String {
-    if !matches!(order.runner, Runner::Adroit | Runner::Direct) || order.permissions == READ_ONLY {
+    let no_workspace = order.runner == Runner::Direct && !super::direct::workspaced(order);
+    if no_workspace || order.permissions == READ_ONLY {
         return String::new();
     }
     let repository = repository_of(Path::new(&order.directory)).await;
@@ -187,7 +187,7 @@ pub(super) fn steps_in_workspace(order: &Order) -> String {
 /// The request, and how VMs are named so that they are known to be this
 /// work's when it is cleared away.
 fn with_vms(order: &Order) -> String {
-    if !order.worktree {
+    if !order.in_adroit_worktree() {
         return order.request.clone();
     }
     format!(
@@ -314,15 +314,16 @@ mod tests {
     #[tokio::test]
     async fn what_changes_no_code_has_no_steps_to_finish_it() {
         let all = [finish("", "any")];
-        let agent = Order {
-            runner: Runner::Agent,
+        let no_workspace = Order {
+            runner: Runner::Direct,
+            worktree: false,
             ..order(&at("/src"))
         };
         let reads = Order {
             permissions: READ_ONLY.into(),
             ..order(&at("/src"))
         };
-        for order in [agent, reads] {
+        for order in [no_workspace, reads] {
             assert_eq!(steps_for(&all, &order).await, "");
         }
     }
@@ -332,6 +333,7 @@ mod tests {
         let all = [finish("", "1. Merge it.")];
         let mut order = Order {
             runner: Runner::Direct,
+            worktree: true,
             ..order(&at("/src"))
         };
         order.finish = steps_for(&all, &order).await;

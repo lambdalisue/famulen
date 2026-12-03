@@ -228,7 +228,7 @@ mod tests {
             start: String::new(),
             blocked: false,
             pending: true,
-            runner: Ok(Runner::Agent),
+            runner: Ok(Runner::Direct),
             run: None,
             asked: Asked::NotYet,
             retry_due: false,

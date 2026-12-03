@@ -255,7 +255,7 @@ impl<'a> Tidy<'a> {
         let paths: BTreeSet<PathBuf> = self
             .runs
             .iter()
-            .filter(|r| r.order.worktree)
+            .filter(|r| r.order.in_adroit_worktree())
             .filter_map(|r| checkout_of(Path::new(&r.order.directory)))
             .collect();
         paths
@@ -301,7 +301,7 @@ impl<'a> Tidy<'a> {
         self.runs
             .iter()
             .find(|r| {
-                r.order.worktree
+                r.order.in_adroit_worktree()
                     && !r.order.code.is_empty()
                     && named_after(name, &token(&r.order.code, r.id))
                     && checkout_of(Path::new(&r.order.directory)).as_deref() == Some(checkout)

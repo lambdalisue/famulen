@@ -1199,7 +1199,7 @@ test("the page read again with a conversation open shows it open, and back still
 test("a run is read on a phone, its output and its plan one at a time", async ({ page, request }) => {
   test.setTimeout(90_000);
   await call(request, "WorkerService", "SetWorkerSettings", { slots: 2, paused: false });
-  const t = await call<{ id: string }>(request, "WorkerService", "DelegateTask", { title: "電話で見る", request: "e2e-plan", runner: "agent" });
+  const t = await call<{ id: string }>(request, "WorkerService", "DelegateTask", { title: "電話で見る", request: "e2e-plan", runner: "direct" });
   let run = "";
   await expect
     .poll(async () => {

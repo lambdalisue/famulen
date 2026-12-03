@@ -138,14 +138,20 @@ pub(super) fn real_as_far_as_there(path: &Path) -> PathBuf {
 /// the owner set since; or, for a run yet to begin, where it is to work. A
 /// run that begins again where the run before it, `cut`, was cut off goes on
 /// in that one's workspace, with what it left there.
+/// None when it works without a workspace.
 pub(super) fn place(
     direct: &Direct,
     run: &Run,
     store: &Store,
     cut: Option<i64>,
-) -> anyhow::Result<Place> {
-    if let Some(kept) = kept_place(store, run.id) {
-        return Ok(kept);
+) -> anyhow::Result<Option<Place>> {
+    match store.state(place_key(run.id))? {
+        Some(kept) if kept == NO_PLACE => return Ok(None),
+        Some(kept) => return Ok(Some(serde_json::from_str(&kept)?)),
+        None => {}
+    }
+    if !workspaced(&run.order) {
+        return Ok(None);
     }
     let (checkout, inside) = checkout(direct, &run.order)?;
     let before = cut
@@ -159,12 +165,28 @@ pub(super) fn place(
             (name.clone(), worktrees(&checkout).join(name))
         }
     };
-    Ok(Place {
+    Ok(Some(Place {
         directory: workspace.join(inside),
         checkout,
         workspace,
         name,
-    })
+    }))
+}
+
+/// What is kept as the place of a run that works without a workspace.
+pub(super) const NO_PLACE: &str = "none";
+
+/// Whether work of `order` is given a workspace: not when it reads only; when
+/// it asks for one, or its directory is in a checkout of jj.
+pub(super) fn workspaced(order: &Order) -> bool {
+    if order.reads_only() {
+        return false;
+    }
+    order.worktree
+        || !order.directory.is_empty()
+            && real_as_far_as_there(Path::new(&order.directory))
+                .ancestors()
+                .any(|d| d.join(".jj").is_dir())
 }
 
 pub(super) fn kept_place(store: &Store, run: i64) -> Option<Place> {

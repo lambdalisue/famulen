@@ -277,19 +277,19 @@ sections:
 
 | `Delegation` の欄 | 中身 |
 | --- | --- |
-| `Runner` | 何に委ねるか。`adroit`（Adroit のセッション）、`agent`（道具を絞ったエージェント）か `direct`（Famulen が直接動かすコードの仕事）。書かれていなければ委ねない |
+| `Runner` | 何に委ねるか。`direct`（Famulen が直接動かすエージェント。コードの仕事にも、ほかの仕事にも）か `adroit`（Adroit のセッション）。書かれていなければ委ねない。前の `agent` は、`direct` で `Permissions: read_only` のものとして読み、Famulen が動き出すときにそう書き換える |
 | `Connection` | Adroit のつなぎ先。一つしかなければ書かなくてよい |
-| `Directory` | 働くディレクトリの絶対パス。`adroit` と `direct` には要る |
-| `Worktree`・`Base` | 新しいワークツリーで働くか、その元の版 |
+| `Directory` | 働くディレクトリの絶対パス。`adroit` には要る。`direct` では、作業場所を作るときはそのチェックアウトの中で働き、作らないときは読むだけ |
+| `Worktree`・`Base` | 新しいワークツリー（`direct` では jj の作業場所）で働くか、その元の版。`direct` では、`yes` でなくても、`Directory` が jj のチェックアウトの中にあり `read_only` でなければ作る |
 | `Agent`・`Agent model` | セッションのエージェントとモデル。Claude Code でモデルを書かなければ手代のモデルで動くので、重い仕事にだけ `opus` などを書く |
-| `Permissions` | `default` か `read_only` |
-| `Tools` | `agent` に渡す道具の名前の並び |
-| `Files` | `agent` と `direct` に読ませる手帳のファイルの並び。手帳の根からのパスか wiki リンク |
-| `Wait` | `yes` なら、`agent` と `direct` は確認の要る呼び出しで持ち主の答えを待つ。書かなければ待たない |
-| `Notebook` | `agent` と `direct` が手帳を読む範囲。`none`・`excerpt`（頼みに書き添えた抜き書きだけ）・`named`（`Files` のファイル。書かなければこれ）・`search`（`Search` の記録も）・`propose`（書き込みの案も）。後のものは前のものを含む |
+| `Permissions` | `default` か `read_only`。`direct` の `read_only` は、作業場所を作らず、`Directory` を読むだけ |
+| `Tools` | `direct` に渡す道具の名前の並び。書いたものだけが渡り、書かなければ組み込みの道具がすべて渡る。作業場所を作る仕事では、つなぎ先の道具しか書かなければ、組み込みの道具もすべて渡る |
+| `Files` | `direct` に読ませる手帳のファイルの並び。手帳の根からのパスか wiki リンク |
+| `Wait` | `yes` なら、`direct` はつなぎ先の道具の確認の要る呼び出しで持ち主の答えを待つ。書かなければ待たない |
+| `Notebook` | `direct` が手帳を読む範囲。`none`・`excerpt`（頼みに書き添えた抜き書きだけ）・`named`（`Files` のファイル。書かなければこれ）・`search`（`Search` の記録も）・`propose`（書き込みの案も）。後のものは前のものを含む |
 | `Search` | 検索させる記録の種類の並び。`Notebook` が `search` か `propose` のときに書き、`search` では要る |
 
-`Directory`・`Tools`・`Files`・`Wait`・`Notebook`・`Search` は `agent` に、`Connection`・`Directory`・`Worktree`・`Base`・`Agent`・`Agent model`・`Permissions` は `adroit` に効く。`direct` には `Directory`・`Base`（jj の revset。書かなければ本流）・`Tools`・`Files`・`Wait`・`Notebook`・`Search` が効き、`Agent` は書かないか `claude`。`adroit` には `Wait`・`Notebook`・`Search` を書けない。`Files` は `Notebook` が `named` 以上のときに書く。
+`Connection`・`Directory`・`Worktree`・`Base`・`Agent`・`Agent model`・`Permissions` は `adroit` に効く。`direct` には `Directory`・`Worktree`・`Base`（jj の revset。書かなければ本流）・`Permissions`・`Tools`・`Files`・`Wait`・`Notebook`・`Search` が効き、`Agent` は書かないか `claude`。`adroit` には `Wait`・`Notebook`・`Search` を書けない。`direct` で `Worktree: yes` なら `Directory` が要り、`read_only` とは書けない。`Files` は `Notebook` が `named` 以上のときに書く。
 
 ```markdown
 # ログインの失敗を直す

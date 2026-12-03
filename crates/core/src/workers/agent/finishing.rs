@@ -80,10 +80,10 @@ impl Job {
             app.store.clear_state(direct::went_on_key(run.id))?;
             direct::forget_asked(app, run.id)?;
             revoke(app, run.id);
-            let until = chrono::Utc::now().timestamp() + DIRECT_TIME_LIMIT.as_secs() as i64;
+            let until = chrono::Utc::now().timestamp() + TIME_LIMIT.as_secs() as i64;
             app.permissions.grant_job(run.id, &run.order.tools, until)?;
             let started = job
-                .start(message, None, Some(&conversation), false, DIRECT_TIME_LIMIT)
+                .start(message, None, Some(&conversation), false, TIME_LIMIT)
                 .await;
             if let Err(error) = started {
                 revoke(app, run.id);
@@ -107,7 +107,7 @@ pub(super) fn left_of(app: &App, run: &Run) -> anyhow::Result<Duration> {
         .or(run.started_at)
         .unwrap_or(run.created_at);
     let used = Duration::from_secs((chrono::Utc::now().timestamp() - began).max(0) as u64);
-    DIRECT_TIME_LIMIT
+    TIME_LIMIT
         .checked_sub(used)
         .context("it took as long as a run may")
 }

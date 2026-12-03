@@ -74,7 +74,7 @@ impl Runners for Fake {
             }
             Ok(Began::Running(match run.order.runner {
                 Runner::Adroit => format!("s{}", run.id),
-                Runner::Agent | Runner::Direct => String::new(),
+                Runner::Direct => String::new(),
             }))
         })
     }
@@ -167,7 +167,7 @@ impl Bench {
     }
 
     fn agent(&self, title: &str) -> String {
-        self.delegate(title, &[("Runner", "agent")])
+        self.delegate(title, &[("Runner", "direct")])
     }
 
     fn adroit(&self, title: &str) -> String {
@@ -469,7 +469,7 @@ async fn a_session_closed_before_its_plan_was_finished_is_left_for_someone_to_ch
 async fn tasks_not_delegated_and_tasks_that_do_not_say_how_are_left_alone() {
     let b = bench("pool-left", Fake::default());
     for assignee in ["owner", "secretary"] {
-        let mut patch = delegated("x", &[("Runner", "agent")]);
+        let mut patch = delegated("x", &[("Runner", "direct")]);
         patch.fields.clear();
         b.app
             .records
@@ -1441,7 +1441,7 @@ async fn a_tool_that_starts_agents_is_not_handed_over() {
         ("read_session", true),
     ] {
         let order = Order {
-            runner: Runner::Agent,
+            runner: Runner::Direct,
             request: "x".into(),
             tools: vec![format!("mcp__{}__{tool}", c.id)],
             ..Order::default()
@@ -1563,7 +1563,7 @@ async fn an_agent_whose_process_cannot_be_started_is_tried_again_and_not_counted
     app.settings
         .apply(&[(crate::settings::Key::ClaudeBin, Some(&none))])
         .unwrap();
-    let task = delegated("調べる", &[("Runner", "agent")]);
+    let task = delegated("調べる", &[("Runner", "direct")]);
     app.records.add(Writer::Secretary, TASKS, task).unwrap();
     let pool = Pool::new(app.clone(), Arc::new(Real::new(app.clone())));
     pool.tick().await.unwrap();
@@ -1589,7 +1589,7 @@ async fn an_agent_counts_before_the_next_is_started() {
         .apply(&[(crate::settings::Key::ClaudeBin, Some(&bin))])
         .unwrap();
     for title in ["調べる", "次"] {
-        let task = delegated(title, &[("Runner", "agent")]);
+        let task = delegated(title, &[("Runner", "direct")]);
         app.records.add(Writer::Secretary, TASKS, task).unwrap();
     }
     cap_worker(&app, 1.0);
@@ -1621,13 +1621,13 @@ async fn run_agent(name: &str, script: &str, fields: &[(&str, &str)]) -> (App, T
 
 #[cfg(unix)]
 #[tokio::test]
-async fn an_agent_uses_only_what_it_was_handed_and_asks_nobody() {
+async fn work_without_a_workspace_uses_only_what_it_was_handed() {
     let (app, _dir, id) = run_agent(
         "pool-agent",
         FAKE_CLAUDE,
         &[
-            ("Runner", "agent"),
-            ("Tools", "Read, Bash, mcp__adroit__send_to_session"),
+            ("Runner", "direct"),
+            ("Tools", "Read, mcp__adroit__send_to_session"),
         ],
     )
     .await;
@@ -1657,7 +1657,7 @@ async fn an_agent_uses_only_what_it_was_handed_and_asks_nobody() {
             .contains("not handed")
     );
     assert!(
-        refused.contains("Bash") && refused.contains("mcp__adroit__send_to_session"),
+        !refused.contains("Bash") && refused.contains("mcp__adroit__send_to_session"),
         "what needed the owner is in the result: {refused}"
     );
     assert!(app.gateway.held_tickets().unwrap().is_empty());
@@ -1678,7 +1678,7 @@ echo '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":
 echo '{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","name":"TodoWrite","input":{"todos":[{"content":"読む","status":"completed"}]}}]}}'
 echo '{"type":"result","subtype":"success","is_error":false,"result":"済んだ"}'
 "#;
-    let (app, _dir, _id) = run_agent("pool-agent-watched", script, &[("Runner", "agent")]).await;
+    let (app, _dir, _id) = run_agent("pool-agent-watched", script, &[("Runner", "direct")]).await;
     let (run, sight, why) = crate::workers::watch(&app, 1).await.unwrap();
     assert_eq!((run.state, why.as_str()), (State::Ended, ""));
     let texts = app.workers.sights.said(1);
@@ -1698,7 +1698,7 @@ read -r init; read -r ask
 echo '{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","name":"TodoWrite","input":{"todos":[{"content":"読む","status":"in_progress"}]}}]}}'
 sleep 300
 "#;
-    let (app, pool, _id) = agent_app(&dir, script, &[("Runner", "agent")]);
+    let (app, pool, _id) = agent_app(&dir, script, &[("Runner", "direct")]);
     pool.tick().await.unwrap();
     tokio::time::timeout(Duration::from_secs(10), app.workers.poked())
         .await
@@ -1714,7 +1714,7 @@ async fn cancelling_ends_an_agent_with_every_process_it_started() {
         "#!/bin/sh\nsleep 300 &\necho $! > {}/child\nwait\n",
         dir.path().display()
     );
-    let (app, pool, id) = agent_app(&dir, &script, &[("Runner", "agent")]);
+    let (app, pool, id) = agent_app(&dir, &script, &[("Runner", "direct")]);
     pool.tick().await.unwrap();
     let child = dir.path().join("child");
     let pid = || {
@@ -1768,7 +1768,7 @@ async fn an_agent_that_ends_without_a_result_is_a_failure_told_to_the_secretary(
     let (app, _dir, id) = run_agent(
         "pool-agent-fails",
         "#!/bin/sh\nexit 3\n",
-        &[("Runner", "agent")],
+        &[("Runner", "direct")],
     )
     .await;
     let task = app.records.need(TASKS, &id).unwrap();
@@ -1787,7 +1787,8 @@ async fn a_worker_turn_that_fails_for_want_of_login_tells_that_claude_code_is_lo
 read -r init; read -r ask
 echo '{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login"}'
 "#;
-    let (app, _dir, _id) = run_agent("pool-agent-logged-out", script, &[("Runner", "agent")]).await;
+    let (app, _dir, _id) =
+        run_agent("pool-agent-logged-out", script, &[("Runner", "direct")]).await;
     let run = app.workers.runs.get(1).unwrap().unwrap();
     assert_eq!(run.outcome, Some(Outcome::Failed));
     let mut told = false;
@@ -1809,7 +1810,7 @@ read -r init; read -r ask
 echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
 "#;
     let dir = TempDir::new("pool-agent-logged-in");
-    let (app, pool, _id) = agent_app(&dir, script, &[("Runner", "agent")]);
+    let (app, pool, _id) = agent_app(&dir, script, &[("Runner", "direct")]);
     app.claude_login.lost().await.unwrap();
     for _ in 0..200 {
         pool.tick().await.unwrap();
@@ -2473,7 +2474,7 @@ async fn held_by(app: &App, pool: &Pool, run: i64, after: i64) -> famulen_gatewa
 async fn an_agent_told_to_wait_goes_on_once_answered_and_its_approval_goes_through_once() {
     let dir = TempDir::new("pool-agent-waits");
     let fields = [
-        ("Runner", "agent"),
+        ("Runner", "direct"),
         ("Tools", "mcp__adroit__send_to_session"),
         ("Wait", "yes"),
     ];
@@ -2559,7 +2560,7 @@ while (my $line = <STDIN>) {
 #[tokio::test]
 async fn an_agent_reads_what_was_named_and_what_it_proposes_goes_to_the_secretary_unwritten() {
     let fields = [
-        ("Runner", "agent"),
+        ("Runner", "direct"),
         ("Notebook", "propose"),
         ("Files", "records/memos/README.md"),
     ];
@@ -2612,7 +2613,7 @@ read -r init; read -r ask
 echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
 "#;
     let fields = [
-        ("Runner", "agent"),
+        ("Runner", "direct"),
         ("Files", "records/memos/README.md"),
         ("Tools", "mcp__adroit__list_sessions"),
     ];
@@ -2686,7 +2687,7 @@ while (my $line = <STDIN>) {
 #[tokio::test]
 async fn work_that_read_others_words_reads_no_more_of_the_notebook_and_sends_nothing_unasked() {
     let fields = [
-        ("Runner", "agent"),
+        ("Runner", "direct"),
         ("Files", "records/memos/README.md"),
         (
             "Tools",
@@ -2705,7 +2706,30 @@ async fn work_that_read_others_words_reads_no_more_of_the_notebook_and_sends_not
             Some(famulen_gateway::permissions::Permission::Allow),
         )
         .unwrap();
-    approve_until_over(&app, &pool).await;
+    // The web, once others' words were read, is asked of the owner, who
+    // declines it; all else they approve.
+    let mut web_asked = false;
+    for _ in 0..200 {
+        pool.tick().await.unwrap();
+        for ticket in app.gateway.held_tickets().unwrap() {
+            let web = ticket.tool == "WebSearch";
+            web_asked |= web;
+            let answer = if web {
+                crate::approvals::Answer::Reject
+            } else {
+                crate::approvals::Answer::Approve
+            };
+            app.gateway
+                .answer_ticket(ticket.id, answer.into())
+                .await
+                .unwrap();
+        }
+        if app.workers.runs.open().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(web_asked, "the web was asked of the owner");
 
     let run = app.workers.runs.get(1).unwrap().unwrap();
     let answer = run.result.split("\n\n").next().unwrap();

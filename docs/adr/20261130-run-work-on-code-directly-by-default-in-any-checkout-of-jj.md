@@ -1,6 +1,6 @@
 # コードの委託は、どの jj のチェックアウトでも既定で直接動かす
 
-状態：採用（20261126-try-running-work-on-code-directly-in-one-named-repository-and-let-it-wait-for-the-owner.md を置き換える）
+状態：20261203-run-every-delegated-work-directly-and-decide-per-task-whether-it-has-a-workspace.md に置き換えられた（20261126-try-running-work-on-code-directly-in-one-named-repository-and-let-it-wait-for-the-owner.md を置き換えていた）
 
 ## 背景
 
