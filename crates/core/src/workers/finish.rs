@@ -11,7 +11,6 @@ use url::Url;
 
 use super::order::{Order, READ_ONLY, Runner};
 
-/// The permissions of a session that changes nothing.
 /// How long Git may take to tell what a directory was cloned from.
 const GIT_TAKES: Duration = Duration::from_secs(5);
 
