@@ -62,7 +62,7 @@ pub fn is_worker(actor: impl AsRef<str>) -> bool {
 pub const LAUNCHERS: &[&str] = &["Task", "Agent", "Workflow", "TeamCreate"];
 
 /// What a model reads when it tries to start an agent by itself.
-pub const DELEGATE_INSTEAD: &str = "Agents are not started this way. Add a delegated task with delegate_task (runner adroit or agent): a worker picks it up in priority order, and you are told when it ends.";
+pub const DELEGATE_INSTEAD: &str = "Agents are not started this way. Add a delegated task with delegate_task (runner adroit or direct): a worker picks it up in priority order, and you are told when it ends.";
 
 /// Who in the secretary's process makes a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -768,6 +768,22 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn the_refusal_of_a_launcher_names_only_runners_there_are() {
+        let named: Vec<&str> = DELEGATE_INSTEAD
+            .split_once("(runner ")
+            .and_then(|(_, rest)| rest.split_once(')'))
+            .map(|(runners, _)| runners.split(" or ").collect())
+            .unwrap_or_default();
+        assert!(!named.is_empty(), "{DELEGATE_INSTEAD}");
+        for runner in named {
+            assert!(
+                crate::workers::Runner::parse(runner).is_some(),
+                "{runner} is no runner: {DELEGATE_INSTEAD}"
+            );
+        }
+    }
 
     fn permissions() -> Permissions {
         Permissions::new(
