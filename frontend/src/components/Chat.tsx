@@ -28,7 +28,7 @@ import { createStill } from "~/lib/still";
 import { called, createTalk, createTalks, forgetLast, go, lastOpen, NOTICES, openTalk, type Place, place, restorePlace, titleOf } from "~/lib/talks";
 import { createThread } from "~/lib/thread";
 import { useOwner } from "~/lib/owner";
-import { isNarrow, narrow } from "~/lib/viewport";
+import { isNarrow, isTouch, narrow } from "~/lib/viewport";
 import { selectedTask, selection, setSelection, view } from "~/lib/view";
 import { Button, Callout, EmptyState, ErrorState, Icon, IconButton, Keyed, LinkButton, SendTogether, Tag } from "~/components/ui";
 import { createResizer } from "~/components/ui/resize";
@@ -517,6 +517,13 @@ export default function Chat(props: { open: boolean; setOpen: (open: boolean) =>
       props.setOpen(true);
       return;
     }
+    // On a touch screen the keyboard goes once something is really sent, and
+    // stays when nothing is. The box is blurred before it is emptied, not
+    // after. Unverified on an iPhone, the suspicion is that iOS keeps the
+    // keyboard's own session (what it was composing, its suggestions) when a
+    // focused box's value is replaced under it, so that what is typed next goes
+    // nowhere while the keyboard still shows; a fresh tap starts a fresh one.
+    if (isTouch() && say && document.activeElement === say) say.blur();
     const at = place();
     const quoted = picked();
     const to = replyTo()?.id ?? root();
@@ -526,7 +533,8 @@ export default function Chat(props: { open: boolean; setOpen: (open: boolean) =>
     const about = selectedTask();
     try {
       const m = await api.console.send({
-        text: body,
+        // Read after the blur, which may end what the keyboard was composing.
+        text: written.trim(),
         workgroup: of,
         view: view(),
         selection: selection(),
@@ -805,6 +813,15 @@ export default function Chat(props: { open: boolean; setOpen: (open: boolean) =>
               onKeyDown={(e) => {
                 if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit(e);
               }}
+            />
+            {/* Shown by CSS only while the box is written in on a touch screen. */}
+            <IconButton
+              icon={icons.keyboardHide}
+              label="キーボードをしまう"
+              variant="ghost"
+              class="keys-away"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => say?.blur()}
             />
             <Button
               variant="primary"

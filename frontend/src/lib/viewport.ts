@@ -5,6 +5,11 @@ const NARROW = "(max-width: 700px)";
 
 export const isNarrow = () => window.matchMedia(NARROW).matches;
 
+/** A screen worked by a finger, whose keyboard is on the screen and comes and goes with the focus. */
+const TOUCH = "(hover: none) and (pointer: coarse)";
+
+export const isTouch = () => window.matchMedia(TOUCH).matches;
+
 const [narrowNow, setNarrowNow] = createSignal(false);
 if (typeof window !== "undefined") {
   const query = window.matchMedia(NARROW);

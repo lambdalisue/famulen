@@ -24,6 +24,19 @@ test("what is said runs nothing and fetches nothing", async ({ page, request }) 
   expect(asked.filter((u) => u.includes("evil.example"))).toEqual([]);
 });
 
+test("on a desktop what is sent from the keyboard leaves the box to write on, with no button to put a keyboard away", async ({ page }) => {
+  await visit(page, "/", /^ホーム/);
+  const say = page.getByPlaceholder(/に頼む$/);
+  await say.fill("机で送る話");
+  await expect(page.getByRole("button", { name: "キーボードをしまう" })).toBeHidden();
+  await say.press("ControlOrMeta+Enter");
+  await expect(page.getByTestId("message").filter({ hasText: "机で送る話" })).toBeVisible();
+  await expect(say).toHaveValue("");
+  await expect(say).toBeFocused();
+  await say.pressSequentially("続けて");
+  await expect(say).toHaveValue("続けて");
+});
+
 test("the chat is made wider by its edge, and stays so", async ({ page }) => {
   await visit(page, "/", /^ホーム/);
   const chat = page.locator(".chat");
