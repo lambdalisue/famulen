@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use super::*;
 use crate::notebook::testing::TempDir;
 #[cfg(unix)]
-use crate::workers::direct::tests::stand_in;
+use crate::testing::stand_in;
 use crate::workers::finishing::{Ci, Forge, MergeMethod};
 
 fn sh(dir: &Path, command: &str) -> String {

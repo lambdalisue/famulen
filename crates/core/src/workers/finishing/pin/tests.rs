@@ -1,6 +1,6 @@
 use super::*;
 use crate::notebook::testing::TempDir;
-use crate::workers::direct::tests::stand_in;
+use crate::testing::stand_in;
 use crate::workers::finishing::tests::rule;
 
 fn git(dir: &Path, args: &[&str]) {

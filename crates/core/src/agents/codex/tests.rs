@@ -892,18 +892,15 @@ fn versions_it_was_not_made_for_are_told_apart() {
 #[cfg(unix)]
 #[tokio::test]
 async fn its_login_is_asked_of_famulens_home_not_the_owners() {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = crate::notebook::testing::TempDir::new("codex-probe");
     let program = dir.path().join("codex");
-    std::fs::write(
+    crate::testing::stand_in(
         &program,
         format!(
             "#!/bin/sh\ncase \"$1 $2\" in '--version ') echo 'codex-cli 0.162.1';; 'login status') echo \"$CODEX_HOME\" > {}/asked; [ -f \"$CODEX_HOME/auth.json\" ] || exit 1;; *) exit 2;; esac\n",
             dir.path().display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let home = dir.path().join("data");
 
     let unknown = Codex.probe(program.to_str(), None).await.unwrap();
@@ -960,16 +957,15 @@ fn a_thread_is_found_where_codex_keeps_it_in_famulens_home_and_nothing_else_is()
 #[cfg(unix)]
 #[tokio::test]
 async fn it_is_not_started_at_a_version_it_was_not_made_for() {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = crate::notebook::testing::TempDir::new("codex-pinned");
     let codex = |version: &str| {
         let program = dir.path().join(format!("codex-{version}"));
-        std::fs::write(
+        crate::testing::stand_in(
             &program,
-            format!("#!/bin/sh\ncase \"$1\" in --version) echo 'codex-cli {version}';; *) exit 0;; esac\n"),
-        )
-        .unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            format!(
+                "#!/bin/sh\ncase \"$1\" in --version) echo 'codex-cli {version}';; *) exit 0;; esac\n"
+            ),
+        );
         program.display().to_string()
     };
     let (made_for, newer) = (codex("0.162.4"), codex("0.163.0"));
@@ -992,15 +988,12 @@ async fn it_is_not_started_at_a_version_it_was_not_made_for() {
 #[cfg(unix)]
 #[tokio::test]
 async fn it_is_not_started_without_a_login_in_famulens_home_and_tells_how_to_log_in() {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = crate::notebook::testing::TempDir::new("codex-login");
     let program = dir.path().join("codex");
-    std::fs::write(
+    crate::testing::stand_in(
         &program,
         "#!/bin/sh\ncase \"$1 $2\" in '--version ') echo 'codex-cli 0.162.1';; 'login status') [ -f \"$CODEX_HOME/auth.json\" ] || exit 1;; *) exit 2;; esac\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let home = dir.path().join("data");
     let startable = || super::super::startable(&Codex, program.to_str(), Some(&home));
 

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::notebook::testing::TempDir;
-use crate::workers::direct::tests::stand_in;
+use crate::testing::stand_in;
 
 fn sh(dir: &Path, command: &str) -> String {
     let ran = std::process::Command::new("sh")

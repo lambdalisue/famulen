@@ -1,4 +1,3 @@
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
 use super::*;
@@ -51,8 +50,7 @@ impl Fixture {
     fn new(name: &str) -> Self {
         let dir = TempDir::new(name);
         let program = dir.path().join("claude");
-        std::fs::write(&program, FAKE).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testing::stand_in(&program, FAKE);
         let store = Store::open_in_memory().unwrap();
         let gateway = crate::permissions::test_gateway(
             famulen_gateway::store::Store::open_in_memory().unwrap(),
