@@ -1072,7 +1072,7 @@ async fn says<S: Slack + Clone>(
     let field = |key| input.get(key).and_then(Value::as_str).unwrap_or_default();
     if tool_name == CALL_API && !field("method").eq_ignore_ascii_case("GET") {
         let server = field("connection");
-        return services.gate().asks_outside(server, input).await;
+        return services.gate().asks_api(server, input).await;
     }
     if tool_name != guest::ANSWER_TOOL {
         return None;

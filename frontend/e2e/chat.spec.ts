@@ -80,18 +80,18 @@ test("a long call that waits is read in the conversation, with what was said bef
 });
 
 test("a disclosure says in a line what was read, and folds the whole of it away", async ({ page }) => {
-  const summary = "送り先は公開のチャンネル #general。人に関わる記録や記憶 3 件（e2e甲、e2e乙 ほか）を読んだ。";
-  const read = ["人に関わる記録や記憶（3 件）：e2e甲、e2e乙、e2e丙"];
+  const summary = "送り先は公開のチャンネル #general。漏れうるもの：人に関わる記録や記憶（e2e甲、e2e乙、e2e丙）ほか 1 件。";
+  const read = ["人に関わる記録や記憶（4 件）：e2e甲、e2e乙、e2e丙、e2e丁"];
   await page.route(/\/GetInbox$/, (route) =>
     route.fulfill({ json: { approvals: [{ id: "951", tool: "mcp__slack__send_message", deed: "Slack に投稿する", summary, read, input: "{}", status: "pending", createdAt: "1700000000", conversation: "0" }] } }),
   );
   await visit(page, "/", /^ホーム/);
   const card = page.getByTestId("approval");
-  await expect(card.locator(".asked")).toContainText("人に関わる記録や記憶 3 件（e2e甲、e2e乙 ほか）");
+  await expect(card.locator(".asked")).toContainText("漏れうるもの：人に関わる記録や記憶（e2e甲、e2e乙、e2e丙）ほか 1 件");
   const list = card.getByTestId("approval-read");
   await expect(list).toBeHidden();
   await card.getByRole("button", { name: "読んだものをすべて見る" }).click();
-  await expect(list.locator("li")).toHaveText(["人に関わる記録や記憶（3 件）：e2e甲、e2e乙、e2e丙"]);
+  await expect(list.locator("li")).toHaveText(["人に関わる記録や記憶（4 件）：e2e甲、e2e乙、e2e丙、e2e丁"]);
 });
 
 const PNG = Buffer.from(

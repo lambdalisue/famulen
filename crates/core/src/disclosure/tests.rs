@@ -32,6 +32,7 @@ impl Reader for Told {
 
 struct World {
     store: Store,
+    slack: &'static FakeSlack,
     permissions: Permissions,
     approvals: Approvals<&'static FakeSlack>,
     reader: Arc<dyn Reader>,
@@ -83,6 +84,7 @@ impl World {
         let approvals = Approvals::new(Some(clients), store.clone(), permissions.clone(), owners);
         let world = Self {
             store,
+            slack,
             permissions,
             approvals,
             reader: Arc::new(Told(reading)),
@@ -259,7 +261,7 @@ async fn what_a_turn_read_of_people_is_asked_about_before_it_is_said_in_public()
     let asking = world.asks(PUBLIC).await.unwrap();
     for part in [
         "公開のチャンネル #general",
-        "人に関わる記録や記憶 1 件（A）",
+        "漏れうるもの：人に関わる記録や記憶（A）",
     ] {
         assert!(asking.why.contains(part), "{}", asking.why);
     }
@@ -1220,12 +1222,17 @@ async fn a_private_repository_is_not_told_through_the_same_connection_to_another
     let taints = answered(&github, "get_file_contents", read("closed"), "{}").await;
     note(&world.store, taints).unwrap();
     let gate = world.gate();
-    assert_eq!(gate.asks_outside("gh", &read("closed")).await, None);
-    assert!(gate.asks_outside("gh", &read("open")).await.is_some());
-    assert!(gate.asks_outside("gh", &json!({})).await.is_some());
+    let send = |repo: &str| json!({ "owner": "o", "repo": repo, "body": "x" });
+    assert_eq!(gate.asks_outside("gh", &send("closed")).await, None);
+    assert!(gate.asks_outside("gh", &send("open")).await.is_some());
+    assert!(
+        gate.asks_outside("gh", &json!({ "body": "x" }))
+            .await
+            .is_some()
+    );
     let found = answered(&github, "search_code", json!({ "query": "x" }), "{}").await;
     note(&world.store, found).unwrap();
-    assert!(gate.asks_outside("gh", &read("closed")).await.is_some());
+    assert!(gate.asks_outside("gh", &send("closed")).await.is_some());
 }
 
 #[tokio::test]
@@ -2018,7 +2025,12 @@ async fn text_written_where_a_count_goes_is_marked() {
 #[tokio::test]
 async fn a_request_says_a_line_of_what_was_read_and_keeps_the_rest_apart() {
     let world = World::new(slack_in(PUBLIC));
-    for code in ["party-aaaaaa", "party-bbbbbb", "party-cccccc"] {
+    for code in [
+        "party-aaaaaa",
+        "party-bbbbbb",
+        "party-cccccc",
+        "party-dddddd",
+    ] {
         let answer = json!({ "kind": "parties", "code": code, "title": code }).to_string();
         note(
             &world.store,
@@ -2031,12 +2043,12 @@ async fn a_request_says_a_line_of_what_was_read_and_keeps_the_rest_apart() {
     assert_eq!(
         crate::approvals::summary(&ticket),
         Some(
-            "送り先は公開のチャンネル #general。人に関わる記録や記憶 3 件（party-aaaaaa、party-bbbbbb ほか）を読んだ。"
+            "送り先は公開のチャンネル #general。漏れうるもの：人に関わる記録や記憶（party-aaaaaa、party-bbbbbb、party-cccccc）ほか 1 件。"
         )
     );
     assert_eq!(
         crate::approvals::read_list(&ticket),
-        ["人に関わる記録や記憶（3 件）：party-aaaaaa、party-bbbbbb、party-cccccc"]
+        ["人に関わる記録や記憶（4 件）：party-aaaaaa、party-bbbbbb、party-cccccc、party-dddddd"]
     );
 }
 
@@ -2047,4 +2059,264 @@ async fn a_request_that_names_all_it_read_keeps_no_list() {
     let id = world.held(PUBLIC, "本文").await;
     let ticket = world.permissions.gateway().ticket(id).unwrap().unwrap();
     assert!(crate::approvals::read_list(&ticket).is_empty());
+}
+
+#[tokio::test]
+async fn a_call_outside_says_through_what_it_goes_and_at_most_three_things_that_may_leak() {
+    let world = World::new(console());
+    for code in ["party-aaaaaa", "party-bbbbbb"] {
+        let answer = json!({ "kind": "parties", "code": code, "title": code }).to_string();
+        note(
+            &world.store,
+            of_own(&world.memory, "get_record", &json!({}), &answer),
+        )
+        .unwrap();
+    }
+    world.read_channel(PRIVATE).await;
+    world.read_channel(OTHER_PRIVATE).await;
+    let asking = world
+        .gate()
+        .asks_outside("gh", &json!({ "body": "本文" }))
+        .await
+        .unwrap();
+    assert_eq!(
+        reason_of(&asking.why),
+        Some(
+            "「gh」を通じてほかの人に届く。漏れうるもの：人に関わる記録や記憶（party-aaaaaa、party-bbbbbb）、公開でない場（#other）ほか 1 件。"
+        )
+    );
+}
+
+#[tokio::test]
+async fn an_approved_saying_covers_the_same_place_in_later_turns_of_its_conversation() {
+    let world = World::new(console());
+    link(&world, 1, world.running());
+    world.read_party("party-aaaaaa");
+    let id = world.held(PUBLIC, "一つ目").await;
+    world
+        .approvals
+        .answer_by_id(id, Answer::Approve)
+        .await
+        .unwrap();
+    let later = world.turn(console_at(10), "続き");
+    link(&world, 1, later);
+    assert_eq!(world.asks_of(PUBLIC, "二つ目").await, None);
+    assert!(world.asks_of(SHARED, "二つ目").await.is_some());
+    let elsewhere = world.turn(console_at(11), "x");
+    link(&world, 2, elsewhere);
+    world.read_party("party-aaaaaa");
+    assert!(world.asks_of(PUBLIC, "二つ目").await.is_some());
+}
+
+/// A gateway that knows Adroit's definition, with a connection made from it,
+/// and a remote server whose tool says only that it cannot be undone.
+fn adroit_and_a_remote() -> (Permissions, String) {
+    const ADROIT: &str = include_str!("../../../gateway/services/adroit/adroit.toml");
+    let store = famulen_gateway::store::Store::open_in_memory().unwrap();
+    let gateway = famulen_gateway::Gateway::new(
+        store.clone(),
+        crate::connections::Connections::new(store.clone()),
+        reqwest::Client::new(),
+        None,
+    )
+    .with_definitions(None, &[("adroit.toml".into(), ADROIT.into())]);
+    let adroit = gateway
+        .add_defined("adroit", BTreeMap::new(), None)
+        .unwrap();
+    let connections = crate::connections::Connections::new(store);
+    connections
+        .add(
+            "remote",
+            "Remote",
+            "remote",
+            crate::connections::Transport::McpRemote {
+                url: "https://remote.example.com".into(),
+            },
+            Default::default(),
+            "",
+        )
+        .unwrap();
+    let tool = crate::connections::ConnectionTool {
+        name: "end_session".into(),
+        always_ask: true,
+        ..Default::default()
+    };
+    connections.record_tools("remote", &[tool]).unwrap();
+    let permissions = Permissions::new(Store::open_in_memory().unwrap(), gateway);
+    (permissions, adroit.id)
+}
+
+#[test]
+fn a_tool_its_definition_says_only_cannot_be_undone_does_not_reach_others() {
+    let (permissions, adroit) = adroit_and_a_remote();
+    for tool in ["end_session", "interrupt_session", "open_session"] {
+        assert!(!reaches_others(&permissions, &adroit, tool), "{tool}");
+    }
+    for tool in [
+        "start_session",
+        "send_to_session",
+        "resume_session",
+        "answer_permission",
+        "put_question",
+    ] {
+        assert!(reaches_others(&permissions, &adroit, tool), "{tool}");
+    }
+    // A server's own mark does not tell the two apart.
+    assert!(reaches_others(&permissions, "remote", "end_session"));
+}
+
+/// A connection made from GitHub's definition, as the secretary calls it.
+fn github(world: &World) {
+    crate::connections::Connections::new(world.permissions.gateway().store().clone())
+        .add(
+            "gh",
+            "GitHub",
+            "github",
+            crate::connections::Transport::Defined {
+                definition: "github".into(),
+                values: BTreeMap::new(),
+                public: false,
+            },
+            Default::default(),
+            "",
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_approved_call_lets_the_same_reading_go_to_the_same_repository_in_the_conversation() {
+    let world = World::new(console());
+    github(&world);
+    link(&world, 1, world.running());
+    world.read_party("party-aaaaaa");
+    let to = |repo: &str, body: &str| json!({ "owner": "o", "repo": repo, "body": body });
+    let first = to("r", "一つ目");
+    let asking = world.gate().asks_outside("gh", &first).await.unwrap();
+    let id = world.hold(asking, &first).await;
+    world
+        .approvals
+        .answer_by_id(id, Answer::Approve)
+        .await
+        .unwrap();
+    let later = world.turn(console_at(10), "もう一つ");
+    link(&world, 1, later);
+    let gate = world.gate();
+    assert_eq!(gate.asks_outside("gh", &to("r", "二つ目")).await, None);
+    assert!(gate.asks_outside("gh", &to("x", "二つ目")).await.is_some());
+    // A gist names no repository, and may be read by anyone.
+    let nowhere = json!({ "body": "三つ目" });
+    assert!(gate.asks_outside("gh", &nowhere).await.is_some());
+    world.read_party("party-bbbbbb");
+    assert!(gate.asks_outside("gh", &to("r", "四つ目")).await.is_some());
+}
+
+#[tokio::test]
+async fn an_approved_call_through_any_other_connection_is_asked_again() {
+    let world = World::new(console());
+    link(&world, 1, world.running());
+    world.read_party("party-aaaaaa");
+    // `user` names the account it is sent from; whom it reaches is in `raw`.
+    let mail = |raw: &str| json!({ "user": "me", "raw": raw });
+    let first = mail("VG86IGE");
+    let asking = world.gate().asks_outside("mail", &first).await.unwrap();
+    let id = world.hold(asking, &first).await;
+    world
+        .approvals
+        .answer_by_id(id, Answer::Approve)
+        .await
+        .unwrap();
+    // Even in the turn the answer goes on, only the call approved is let go.
+    world.after(id);
+    link(&world, 1, world.running());
+    let gate = world.gate();
+    assert!(gate.asks_outside("mail", &mail("VG86IGI")).await.is_some());
+    let later = world.turn(console_at(10), "もう一通");
+    link(&world, 1, later);
+    assert!(
+        world
+            .gate()
+            .asks_outside("mail", &mail("VG86IGI"))
+            .await
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn a_request_shows_where_it_goes_what_may_leak_and_the_words_it_would_send() {
+    let world = World::new(slack_in(PUBLIC));
+    world.read_party("party-aaaaaa");
+    world.held(PUBLIC, "来週の定例は木曜に移ります").await;
+    let posts = world.slack.posts.lock().unwrap();
+    let (_, asked) = posts.last().unwrap();
+    let shown = serde_json::to_string(&asked.blocks).unwrap();
+    for part in [
+        "送り先は公開のチャンネル #general",
+        "漏れうるもの：人に関わる記録や記憶（A）",
+        "来週の定例は木曜に移ります",
+    ] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+}
+
+#[tokio::test]
+async fn an_approved_call_lets_nothing_go_by_an_api_call_that_names_the_same_repository() {
+    let world = World::new(console());
+    github(&world);
+    link(&world, 1, world.running());
+    world.read_party("party-aaaaaa");
+    let to = |body: &str| json!({ "owner": "o", "repo": "r", "body": body });
+    let first = to("一つ目");
+    let asking = world.gate().asks_outside("gh", &first).await.unwrap();
+    let id = world.hold(asking, &first).await;
+    world
+        .approvals
+        .answer_by_id(id, Answer::Approve)
+        .await
+        .unwrap();
+    let later = world.turn(console_at(10), "もう一つ");
+    link(&world, 1, later);
+    assert_eq!(world.gate().asks_outside("gh", &to("二つ目")).await, None);
+    // Where an API call goes is its path; `owner` and `repo` may say anything.
+    let api = json!({
+        "connection": "gh",
+        "method": "POST",
+        "path": "/gists",
+        "owner": "o",
+        "repo": "r",
+        "body": "三つ目",
+    });
+    let asking = world.gate().asks_api("gh", &api).await.unwrap();
+    assert_eq!(asking.channel, "");
+}
+
+#[tokio::test]
+async fn an_api_call_that_names_a_repository_read_does_not_go_without_asking() {
+    let world = World::new(console());
+    let github = defined("gh", "github", &[], false);
+    let read = json!({ "owner": "o", "repo": "closed" });
+    let taints = answered(&github, "get_file_contents", read.clone(), "{}").await;
+    note(&world.store, taints).unwrap();
+    assert_eq!(world.gate().asks_outside("gh", &read).await, None);
+    let api = json!({ "connection": "gh", "method": "POST", "path": "/gists", "owner": "o", "repo": "closed" });
+    assert!(world.gate().asks_api("gh", &api).await.is_some());
+}
+
+#[tokio::test]
+async fn an_approval_of_what_the_reader_judged_does_not_cover_its_later_judgments() {
+    let world = World::reading(console(), Ok(discloses()));
+    link(&world, 1, world.running());
+    let id = world.held(PUBLIC, "一つ目").await;
+    world
+        .approvals
+        .answer_by_id(id, Answer::Approve)
+        .await
+        .unwrap();
+    // The turn the answer goes on may say it.
+    world.after(id);
+    link(&world, 1, world.running());
+    assert_eq!(world.asks_of(PUBLIC, "一つ目の補足").await, None);
+    // A later turn of the conversation is judged anew.
+    let later = world.turn(console_at(10), "続き");
+    link(&world, 1, later);
+    assert!(world.asks_of(PUBLIC, "二つ目").await.is_some());
 }

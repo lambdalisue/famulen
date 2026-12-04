@@ -339,3 +339,14 @@ pub(super) fn marked_records(store: &Store) -> anyhow::Result<Vec<(String, Taint
     })
     .collect()
 }
+
+/// The turns of a conversation.
+pub(super) fn inputs_of(store: &Store, conversation: i64) -> anyhow::Result<Vec<i64>> {
+    let conn = store.conn();
+    let mut statement = conn.prepare(
+        "SELECT CAST(substr(key, 7) AS INTEGER) FROM conversation_keys
+         WHERE conversation = ?1 AND key LIKE 'input:%'",
+    )?;
+    let rows = statement.query_map([conversation], |r| r.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}

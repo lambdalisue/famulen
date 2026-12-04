@@ -1,12 +1,13 @@
 //! How what a turn read in confidence is told to the owner: a line that names
-//! a few of each kind, riskiest first, and the whole of it by kind.
+//! the few riskiest of it, and the whole of it by kind.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::taint::{Kind, Taint};
 
-/// How many of a kind the line names before it says how many more there are.
-const NAMED: usize = 2;
+/// How many the line names before it says how many more there are: a line
+/// that names all of a long reading is not read, and so the owner cannot judge.
+const NAMED: usize = 3;
 
 /// The kinds the owner is told of, riskiest to let out first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -55,17 +56,17 @@ impl Group {
         }
     }
 
-    /// Whether the line names some of them. Famulen's own notes are many and
-    /// tell the owner little by name.
+    /// Whether the line names some of them before others. Famulen's own notes
+    /// are many and tell the owner little by name; the earlier talk has none.
     fn named(self) -> bool {
-        self != Self::Own
+        !matches!(self, Self::Own | Self::Earlier)
     }
 }
 
 /// What the owner is told of what was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Told {
-    /// One line, as in 「人に関わる記録や記憶 3 件（A、B ほか）、…」.
+    /// One line, as in 「人に関わる記録や記憶（A、B）、公開でない場（#hr）ほか 5 件」.
     pub(super) line: String,
     /// Each kind with all it holds, one a line, when the line leaves some out.
     pub(super) list: Vec<String>,
@@ -84,30 +85,37 @@ pub(super) fn told(taints: &BTreeSet<Taint>) -> Told {
             .map(|(group, names)| (group, told_apart(names)))
             .collect()
     };
-    let mut hidden = false;
-    let line = groups
-        .iter()
-        .map(|(group, names)| {
-            let count = names.len();
-            if *group == Group::Earlier {
-                return group.name().to_owned();
-            }
-            let amount = format!("{} {count} {}", group.name(), group.unit());
-            if !group.named() {
-                hidden = true;
-                return amount;
-            }
-            let shown: Vec<&str> = names.iter().take(NAMED).map(String::as_str).collect();
-            let more = if count > NAMED {
-                hidden = true;
-                " ほか"
-            } else {
-                ""
-            };
-            format!("{amount}（{}{more}）", shown.join("、"))
-        })
-        .collect::<Vec<_>>()
-        .join("、");
+    let total: usize = groups.values().map(Vec::len).sum();
+    let mut named = Vec::new();
+    let mut shown = 0;
+    // Famulen's own notes are named only when nothing else is.
+    let any_named = groups.keys().any(|group| group.named());
+    let nameable = |group: &Group| group.named() || (*group == Group::Own && !any_named);
+    for (group, names) in groups.iter().filter(|(group, _)| nameable(group)) {
+        if shown == NAMED {
+            break;
+        }
+        let some: Vec<&str> = names
+            .iter()
+            .take(NAMED - shown)
+            .map(String::as_str)
+            .collect();
+        shown += some.len();
+        named.push(format!("{}（{}）", group.name(), some.join("、")));
+    }
+    if named.is_empty() && groups.contains_key(&Group::Earlier) {
+        shown = 1;
+        named.push(Group::Earlier.name().to_owned());
+    }
+    let hidden = total > shown;
+    let line = match hidden {
+        true => {
+            let named = named.join("、");
+            let gap = if named.ends_with('）') { "" } else { " " };
+            format!("{named}{gap}ほか {} 件", total - shown)
+        }
+        false => named.join("、"),
+    };
     let list = match hidden {
         false => Vec::new(),
         true => groups
@@ -252,15 +260,12 @@ mod tests {
     #[test]
     fn a_few_are_named_in_full_and_need_no_list() {
         let told = told(&BTreeSet::from([party("A"), room("hr")]));
-        assert_eq!(
-            told.line,
-            "人に関わる記録や記憶 1 件（A）、公開でない場 1 か所（#hr）"
-        );
+        assert_eq!(told.line, "人に関わる記録や記憶（A）、公開でない場（#hr）");
         assert_eq!(told.list, Vec::<String>::new());
     }
 
     #[test]
-    fn the_riskiest_kinds_come_first_and_each_names_two() {
+    fn the_riskiest_three_are_named_and_the_rest_counted() {
         let taints = BTreeSet::from([
             room("a"),
             room("b"),
@@ -274,9 +279,7 @@ mod tests {
         ]);
         assert_eq!(
             told(&taints).line,
-            "金庫 1 件（金庫の一覧）、持ち物や契約の記録 1 件（C）、\
-             公開でない場 3 か所（#a、#b ほか）、つなぎ先から読んだもの 1 件（gh）、\
-             Famulen の控えなど 2 件、前の話"
+            "金庫（金庫の一覧）、持ち物や契約の記録（C）、公開でない場（#a）ほか 6 件"
         );
     }
 
@@ -299,9 +302,28 @@ mod tests {
     }
 
     #[test]
+    fn famulens_own_notes_are_named_only_when_nothing_else_is() {
+        let own = |x: &str| Taint::new(Kind::Private, format!("Famulen の控え（{x}）"));
+        let told = |taints: &[Taint]| told(&taints.iter().cloned().collect()).line;
+        assert_eq!(
+            told(&[own("x"), own("y")]),
+            "Famulen の控えなど（Famulen の控え（x）、Famulen の控え（y））"
+        );
+        assert_eq!(
+            told(&[own("x"), Taint::earlier()]),
+            "Famulen の控えなど（Famulen の控え（x））ほか 1 件"
+        );
+        assert_eq!(told(&[Taint::earlier()]), "前の話");
+        assert_eq!(
+            told(&[party("A"), own("x"), Taint::earlier()]),
+            "人に関わる記録や記憶（A）ほか 2 件"
+        );
+    }
+
+    #[test]
     fn the_same_record_read_with_and_without_its_code_is_told_once() {
         let taints = BTreeSet::from([party("A（party-aaaaaa）"), party("A"), party("B")]);
-        assert_eq!(told(&taints).line, "人に関わる記録や記憶 2 件（A、B）");
+        assert_eq!(told(&taints).line, "人に関わる記録や記憶（A、B）");
     }
 
     #[test]
@@ -320,8 +342,8 @@ mod tests {
         ]);
         assert_eq!(
             told(&taints).line,
-            "人に関わる記録や記憶 2 件（A（party-aaaaaa）、A（party-bbbbbb））、\
-             公開でない場 2 か所（#hr（w1）、#hr（w2））"
+            "人に関わる記録や記憶（A（party-aaaaaa）、A（party-bbbbbb））、\
+             公開でない場（#hr（w1））ほか 1 件"
         );
     }
 
@@ -333,7 +355,7 @@ mod tests {
         ]);
         assert_eq!(
             told(&taints).line,
-            "公開でない場 2 か所（gh（gh o/a）、gh（gh o/b））"
+            "公開でない場（gh（gh o/a）、gh（gh o/b））"
         );
     }
 
@@ -347,8 +369,8 @@ mod tests {
         ]);
         assert_eq!(
             told(&taints).line,
-            "公開でない場 2 か所（GitHub（c1 o/a）、GitHub（c2 o/a））、\
-             つなぎ先から読んだもの 2 件（Linear（c1）、Linear（c2））"
+            "公開でない場（GitHub（c1 o/a）、GitHub（c2 o/a））、\
+             つなぎ先から読んだもの（Linear（c1））ほか 1 件"
         );
     }
 
@@ -356,18 +378,15 @@ mod tests {
     fn rooms_without_a_name_are_told_apart() {
         let taints = BTreeSet::from([room(""), Taint::room("w1", "G-other", &Room::default())]);
         assert_eq!(
-            told(&taints).line.split('（').next(),
-            Some("公開でない場 2 か所")
+            told(&taints).line,
+            "公開でない場（公開でない場の内容（w1 G-）、公開でない場の内容（w1 G-other））"
         );
     }
 
     #[test]
     fn brackets_at_the_end_of_a_title_are_a_code_only_when_shaped_as_one() {
         let taints = BTreeSet::from([party("A（東京）"), party("A（party-aaaaaa）"), party("A")]);
-        assert_eq!(
-            told(&taints).line,
-            "人に関わる記録や記憶 2 件（A、A（東京））"
-        );
+        assert_eq!(told(&taints).line, "人に関わる記録や記憶（A、A（東京））");
     }
 
     #[test]
@@ -378,17 +397,14 @@ mod tests {
         ]);
         assert_eq!(
             told(&taints).line,
-            "持ち物や契約の記録 2 件（AWS（契約の記録）、AWS（物の記録））"
+            "持ち物や契約の記録（AWS（契約の記録）、AWS（物の記録））"
         );
     }
 
     #[test]
     fn a_name_with_brackets_in_it_is_told_whole() {
         let taints = BTreeSet::from([party("株式会社「A」（party-aaaaaa）")]);
-        assert_eq!(
-            told(&taints).line,
-            "人に関わる記録や記憶 1 件（株式会社「A」）"
-        );
+        assert_eq!(told(&taints).line, "人に関わる記録や記憶（株式会社「A」）");
     }
 
     #[test]
