@@ -280,15 +280,12 @@ fn versions_it_was_not_made_for_are_told_apart() {
 #[cfg(unix)]
 #[tokio::test]
 async fn it_is_asked_of_its_version_and_login_alone() {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = crate::notebook::testing::TempDir::new("claude-probe");
     let program = dir.path().join("claude");
-    std::fs::write(
+    crate::testing::stand_in(
         &program,
         "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.331 (Claude Code)';; auth) echo '{\"loggedIn\": false}'; exit 1;; *) exit 2;; esac\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let probe = Claude.probe(program.to_str(), None).await.unwrap();
     assert_eq!(probe.version, "2.1.331");
     assert!(probe.supported);

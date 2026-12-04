@@ -45,6 +45,8 @@ pub mod settings;
 pub mod slack;
 pub mod speech;
 pub mod store;
+#[cfg(test)]
+pub(crate) mod testing;
 pub mod tidying;
 pub mod told;
 pub mod triage;

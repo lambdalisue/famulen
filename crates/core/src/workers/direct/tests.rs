@@ -1,5 +1,7 @@
 use super::*;
 use crate::notebook::testing::TempDir;
+#[cfg(unix)]
+use crate::testing::stand_in;
 
 /// A checkout jj would know: its repository is kept in `.jj/repo`.
 fn checkout(dir: &TempDir) -> PathBuf {
@@ -113,18 +115,6 @@ fn a_workspace_is_made_where_it_is_asked_for_or_the_directory_is_in_a_checkout_o
         None,
         "one begun without a workspace goes on without one"
     );
-}
-
-/// Put at `jj` a program that runs `script`.
-///
-/// Not written as a program: a child forked by another test thread keeps the
-/// handle it is written through until it execs, and running it meanwhile fails
-/// with ETXTBSY.
-#[cfg(unix)]
-pub(in crate::workers) fn stand_in(jj: &Path, script: impl AsRef<[u8]>) {
-    let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/workers/direct/jj_stand_in.sh");
-    std::os::unix::fs::symlink(program, jj).unwrap();
-    std::fs::write(jj.with_extension("sh"), script).unwrap();
 }
 
 #[cfg(unix)]
