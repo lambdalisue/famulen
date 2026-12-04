@@ -17,10 +17,11 @@ use tokio::task::JoinHandle;
 use super::guest::{self, Guest};
 use super::protocol::{self, ControlRequest, Inbound};
 use crate::approvals::Approvals;
+use crate::console_log::Who;
 use crate::conversations::Conversations;
 use crate::disclosure::{self, Asking, Gate, Reader, Taint};
 use crate::hub::{self, Hub};
-use crate::input::{Place, Reach};
+use crate::input::{Place, Reach, Source};
 use crate::journal::Journal;
 use crate::permissions::{Bound, Decision, Permissions};
 use crate::slack::clients::SlackClients;
@@ -543,6 +544,12 @@ fn on_inbound<S: Slack + Clone + 'static>(
             {
                 tracing::warn!(%error, "could not mark what the turn wrote into the notebook");
             }
+            if !is_error
+                && answers(services, audience)
+                && let Err(error) = say_left_unsaid(services, &text)
+            {
+                tracing::warn!(%error, "could not post the final text of the turn");
+            }
             // A turn another process runs is not ended by this one's.
             if answers(services, audience)
                 && let Err(error) = end_turn(services, audience)
@@ -626,6 +633,69 @@ fn remember_session(conversations: &Conversations, audience: &Audience, session_
     {
         tracing::warn!(%error, "could not save the session id");
     }
+}
+
+/// Post the final text of a turn that answers the console but said nothing
+/// there, as `post_message` would have: the model is told to answer with it,
+/// and what it writes in its final text instead reaches no one. Only for a
+/// console input: other inputs leave saying nothing to the model.
+fn say_left_unsaid<S>(services: &Services<S>, text: &str) -> anyhow::Result<()> {
+    let Some(working) = &services.working else {
+        return Ok(());
+    };
+    if !worth_saying(text) {
+        return Ok(());
+    }
+    let Some(row) = working.unanswered_on_console()? else {
+        return Ok(());
+    };
+    let Source::Console {
+        message, reply_to, ..
+    } = &row.input.source
+    else {
+        return Ok(());
+    };
+    let console = working.console();
+    let meta = serde_json::json!({ "workgroup": running_workgroup(&services.store)? });
+    // The owner's message is a reply only when it is in a thread.
+    let to = match reply_to {
+        Some(_) => console.get(*message)?,
+        None => None,
+    };
+    let said = match &to {
+        Some(to) => console.reply(Who::Aide, text.trim(), meta, to)?,
+        None => console.add(Who::Aide, text.trim(), meta)?,
+    };
+    let mut keys = vec![crate::conversations::message_key(said.id)];
+    keys.extend(said.thread().map(crate::conversations::message_key));
+    services.conversations.link_to_running(keys)?;
+    working.answered();
+    Ok(())
+}
+
+/// Whether the final text of a turn says something, rather than that there
+/// is nothing to say.
+// Only the whole text is matched, not its start: the owner asked something,
+// and "特に送るものはありません" may well be the answer. An answer dropped is
+// the failure this guards against; a stray note posted is seen and harmless.
+fn worth_saying(text: &str) -> bool {
+    const NOTHING: [&str; 8] = [
+        "",
+        "no response requested",
+        "no response needed",
+        "nothing to send",
+        "nothing to say",
+        "none",
+        "送るものなし",
+        "なし",
+    ];
+    let bare = text
+        .trim()
+        .trim_matches(|c: char| {
+            c.is_ascii_punctuation() || "（）。、「」".contains(c) || c.is_whitespace()
+        })
+        .to_lowercase();
+    !NOTHING.contains(&bare.as_str())
 }
 
 fn end_turn<S>(services: &Services<S>, audience: &Audience) -> anyhow::Result<()> {
@@ -1624,6 +1694,144 @@ mod tests {
             }
         );
         assert!(services.store.running().unwrap().is_none());
+    }
+
+    /// End the turn of `source` with `text`, after the secretary posted on
+    /// the console or not. The console holds #1 by the secretary and #2, the
+    /// owner's reply to it. Gives what the secretary said on the console
+    /// besides #1, and the conversations they are kept in.
+    fn ended_with(
+        source: Source,
+        posted: bool,
+        is_error: bool,
+        text: &str,
+    ) -> Vec<(crate::console_log::Message, Option<i64>)> {
+        let (mut services, audience) = in_turn(crate::input::Sender::Owner, source);
+        let log = crate::console_log::ConsoleLog::new(services.store.clone());
+        let root = log.add(Who::Aide, "root", serde_json::json!({})).unwrap();
+        log.reply(Who::Owner, "and?", serde_json::json!({}), &root)
+            .unwrap();
+        let working = crate::working::Working::new(services.store.clone(), log.clone());
+        working.began(services.store.running_input().unwrap().unwrap().id);
+        if posted {
+            working.answered();
+        }
+        services.working = Some(working);
+        let services = Arc::new(services);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let result = Inbound::Result {
+            session_id: "s".into(),
+            is_error,
+            text: text.into(),
+            usage: crate::models::Usage::default(),
+            cached: crate::conversations::Cached::default(),
+            lost: false,
+        };
+        on_inbound(result, &tx, &services, &audience);
+        assert!(services.store.running().unwrap().is_none());
+        log.recent(10)
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.who == Who::Aide && m.id != root.id)
+            .map(|m| {
+                let of = services.conversations.of_message(&m).unwrap();
+                (m, of)
+            })
+            .collect()
+    }
+
+    fn console(reply_to: Option<crate::input::ReplyTo>) -> Source {
+        Source::Console {
+            message: 2,
+            workgroup: "all".into(),
+            view: "会話".into(),
+            selection: None,
+            attached: Vec::new(),
+            reply_to,
+        }
+    }
+
+    #[test]
+    fn the_final_text_of_a_console_turn_that_posted_nothing_is_said_on_the_console() {
+        let said = ended_with(console(None), false, false, "  明日は晴れです。\n");
+        let [(said, of)] = said.as_slice() else {
+            panic!("{said:?}")
+        };
+        assert_eq!(said.text, "明日は晴れです。");
+        assert_eq!(said.thread(), None);
+        assert_eq!(said.meta["workgroup"], "all");
+        assert!(of.is_some(), "it is kept in the conversation of the turn");
+    }
+
+    #[test]
+    fn the_final_text_answering_a_reply_goes_into_its_thread() {
+        let reply_to = crate::input::ReplyTo {
+            message: 1,
+            thread: 1,
+            who: Who::Aide,
+            text: "root".into(),
+        };
+        let said = ended_with(console(Some(reply_to)), false, false, "this");
+        let [(said, of)] = said.as_slice() else {
+            panic!("{said:?}")
+        };
+        assert_eq!(said.text, "this");
+        assert_eq!((said.reply_to(), said.thread()), (Some(2), Some(1)));
+        assert!(of.is_some(), "it is kept in the conversation of the turn");
+    }
+
+    #[test]
+    fn a_console_turn_that_posted_is_not_said_twice() {
+        let said = ended_with(console(None), true, false, "済みました");
+        assert!(said.is_empty(), "{said:?}");
+    }
+
+    #[test]
+    fn a_console_turn_that_failed_or_had_nothing_to_say_says_nothing() {
+        let said = ended_with(console(None), false, true, "API Error: 500");
+        assert!(said.is_empty(), "{said:?}");
+        for nothing in [
+            "",
+            " \n",
+            "No response requested.",
+            "(nothing to send)",
+            "送るものなし。",
+            "（なし）",
+        ] {
+            let said = ended_with(console(None), false, false, nothing);
+            assert!(said.is_empty(), "{nothing:?}: {said:?}");
+        }
+    }
+
+    #[test]
+    fn a_final_text_that_says_more_than_that_there_is_nothing_is_said() {
+        for more in [
+            "特に送るものはありません",
+            "No response needed — the owner only acknowledged.",
+        ] {
+            let said = ended_with(console(None), false, false, more);
+            assert_eq!(said.len(), 1, "{more:?}: {said:?}");
+        }
+    }
+
+    #[test]
+    fn the_final_text_of_any_other_input_is_said_nowhere() {
+        let others = [
+            slack(false),
+            Source::Wake {
+                id: 1,
+                at: "now".into(),
+            },
+            Source::Schedule {
+                name: "daily".into(),
+                at: "now".into(),
+                routine: String::new(),
+            },
+        ];
+        for source in others {
+            let said = ended_with(source.clone(), false, false, "答え");
+            assert!(said.is_empty(), "{source:?}: {said:?}");
+        }
     }
 
     #[tokio::test]
