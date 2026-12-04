@@ -67,6 +67,11 @@ impl Working {
         self.turn.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Where the console's conversation is kept.
+    pub fn console(&self) -> &ConsoleLog {
+        &self.console
+    }
+
     /// Inputs came, began or ended: every open console looks again.
     pub fn tell(&self) {
         self.console.notify(Event::Working);
@@ -87,6 +92,18 @@ impl Working {
     pub fn answered(&self) {
         self.turn().answered = true;
         self.tell();
+    }
+
+    /// The running turn, when it answers what the owner said on the console
+    /// and the secretary has said nothing there yet.
+    pub fn unanswered_on_console(&self) -> anyhow::Result<Option<StoredInput>> {
+        let Some(row) = self.store.running_input()? else {
+            return Ok(None);
+        };
+        let turn = self.turn();
+        // A turn not begun here is not known to be unanswered.
+        let unanswered = turn.input == row.id && !turn.answered;
+        Ok((unanswered && matches!(row.input.source, Source::Console { .. })).then_some(row))
     }
 
     /// The secretary said something on Slack: an answer, unless the owner
