@@ -118,6 +118,11 @@
 .composer textarea { flex: 1; min-width: 0; border: 0; outline: none; resize: none; font-size: var(--t-md); padding: var(--s2) 0; background: transparent; min-height: 40px; max-height: 160px; field-sizing: content; }
 .composer .send { min-height: 40px; }
 .composer .attach { flex: none; width: 40px; height: 40px; }
+/* isTouch in lib/viewport.ts reads the same pointer. */
+.composer .hide-keys { display: none; flex: none; width: 40px; height: 40px; }
+@media (pointer: coarse) {
+  .composer:has(#say:focus) .hide-keys { display: inline-flex; }
+}
 .composer:has(textarea:placeholder-shown):not(:has(.drafts)) .send { background: var(--pressed); border-color: transparent; color: var(--muted); box-shadow: none; }
 
 /* How a definition changed. */

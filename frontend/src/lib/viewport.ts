@@ -15,6 +15,12 @@ if (typeof window !== "undefined") {
 /** Whether the layout is narrow, followed as the screen turns. */
 export const narrow = narrowNow;
 
+/** Kept the same as the media query that shows `.composer .hide-keys` in chat.css. */
+const TOUCH = "(pointer: coarse)";
+
+/** Whether the screen is worked by a finger, which brings up an on-screen keyboard to write. */
+export const isTouch = () => window.matchMedia(TOUCH).matches;
+
 let held = false;
 let follow = () => {};
 

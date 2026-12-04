@@ -114,19 +114,88 @@ test("starting to write opens the chat, on the newest message", async ({ page, r
   await expect.poll(atEnd).toBeLessThan(2);
 });
 
-test("a message is sent with one tap while typing, and the keyboard stays until dismissed", async ({ page }) => {
+for (const where of ["all", "list"] as const) {
+  test(`a message is sent with one tap while typing, the keyboard goes with it, and a tap on the box writes again, in ${where}`, async ({ page }) => {
+    await page.addInitScript((to) => localStorage.setItem("famulen.talk", to), where);
+    await visit(page, "/", /^ホーム/);
+    await page.getByRole("button", { name: "会話を引き上げる" }).click();
+    const say = page.getByPlaceholder(/に頼む$/);
+    const text = `明日の天気を見て ${where}`;
+    await say.fill(text);
+    await expect(page.locator("#m-tabbar")).toBeHidden();
+
+    await page.getByRole("button", { name: "送る", exact: true }).tap();
+    // The stream beside an open talk keeps what is sent too, hidden.
+    await expect(page.getByRole("log").getByTestId("message").filter({ hasText: text })).toBeVisible();
+    await expect(say).toHaveValue("");
+    await expect(say).not.toBeFocused();
+    await expect(page.locator("#m-tabbar")).toBeVisible();
+
+    await say.tap();
+    await expect(say).toBeFocused();
+    await page.keyboard.type("続けて書く");
+    await expect(say).toHaveValue("続けて書く");
+  });
+}
+
+test("on a touch screen with a keyboard attached, what is sent by its keys leaves the box written in", async ({ page }) => {
   await visit(page, "/", /^ホーム/);
   await page.getByRole("button", { name: "会話を引き上げる" }).click();
-  await page.getByPlaceholder(/に頼む$/).fill("明日の天気を見て");
-  await expect(page.locator("#m-tabbar")).toBeHidden();
+  const say = page.getByPlaceholder(/に頼む$/);
+  await say.fill("キーで送る");
+  await page.keyboard.press("Control+Enter");
+  await expect(page.getByTestId("message").filter({ hasText: "キーで送る" })).toBeVisible();
+  await expect(say).toHaveValue("");
+  await expect(say).toBeFocused();
+});
 
+test("a box tapped again while a tapped message is on its way is emptied with the keyboard put away", async ({ page }) => {
+  await visit(page, "/", /^ホーム/);
+  await page.getByRole("button", { name: "会話を引き上げる" }).click();
+  const say = page.getByPlaceholder(/に頼む$/);
+  const sent = await holdBack(page, "Send");
+  await say.fill("届くのが遅い");
   await page.getByRole("button", { name: "送る", exact: true }).tap();
-  await expect(page.getByTestId("message").filter({ hasText: "明日の天気を見て" })).toBeVisible();
-  await expect(page.getByPlaceholder(/に頼む$/)).toHaveValue("");
-  await expect(page.getByPlaceholder(/に頼む$/)).toBeFocused();
+  await sent.arrived(1);
+  await expect(say).not.toBeFocused();
 
+  await say.tap();
+  await expect(say).toBeFocused();
+  sent.letGo();
+  await expect(page.getByTestId("message").filter({ hasText: "届くのが遅い" })).toBeVisible();
+  await expect(say).toHaveValue("");
+  await expect(say).not.toBeFocused();
+  await say.tap();
+  await page.keyboard.type("続けて書く");
+  await expect(say).toHaveValue("続けて書く");
+});
+
+test("while typing on a touch screen, a button beside the box puts the keyboard away and leaves what is written", async ({ page }) => {
+  await visit(page, "/", /^ホーム/);
+  const say = page.getByPlaceholder(/に頼む$/);
+  const away = page.getByRole("button", { name: "キーボードをしまう" });
+  await page.getByRole("button", { name: "会話を引き上げる" }).click();
+  await expect(away).toBeHidden();
+
+  await say.tap();
+  await say.fill("書きかけ");
+  // On iOS a tapped button does not take the focus.
+  await away.evaluate((el: HTMLElement) => el.click());
+  await expect(say).not.toBeFocused();
+  await expect(away).toBeHidden();
+  await expect(say).toHaveValue("書きかけ");
+  await expect(page.locator("#m-tabbar")).toBeVisible();
+  await expect(page.locator(".m-sheetbar")).toBeVisible();
+
+  await say.tap();
+  await expect(away).toBeVisible();
+  await away.tap();
+  await expect(say).not.toBeFocused();
+
+  // A tap on what is said puts the keyboard away too.
+  await say.tap();
   await page.locator("#messages").tap();
-  await expect(page.getByPlaceholder(/に頼む$/)).not.toBeFocused();
+  await expect(say).not.toBeFocused();
   await expect(page.locator("#m-tabbar")).toBeVisible();
 });
 
@@ -136,7 +205,7 @@ test("closing the chat while typing puts the keyboard away with it", async ({ pa
   const peek = page.getByRole("button", { name: "会話を引き上げる" });
   await peek.click();
   await say.fill("書きかけ");
-  await expect(page.locator("#composer").getByRole("button")).toHaveText(["続き", "新しい話", "", "送る"]);
+  await expect(page.locator("#composer").getByRole("button")).toHaveText(["続き", "新しい話", "", "", "送る"]);
   // On iOS a tapped button does not take the focus.
   await page.getByRole("button", { name: "閉じる" }).evaluate((el: HTMLElement) => el.click());
   await expect(say).not.toBeFocused();
