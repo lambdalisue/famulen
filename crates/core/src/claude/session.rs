@@ -749,6 +749,10 @@ fn answer<S: Slack + Clone + 'static>(
                         None => ask,
                     };
                     let made_for = origin.clone();
+                    // What else asks about the call, such as what it may
+                    // disclose, is still asked.
+                    let waive =
+                        ask.is_none() && closes_own(&permissions, &server_name, &message).await;
                     let response = match permissions.refused_launch(&server_name, &message) {
                         Some(refused) => Some(refused),
                         None => gateway
@@ -756,6 +760,7 @@ fn answer<S: Slack + Clone + 'static>(
                                 origin,
                                 crate::permissions::SECRETARY,
                                 ask,
+                                waive,
                                 &server_name,
                                 &message,
                             )
@@ -1279,6 +1284,26 @@ fn inward(store: &Store) -> bool {
     store.running_input().map_or(true, |row| {
         row.is_some_and(|r| r.input.reach() == Reach::Inward)
     })
+}
+
+/// Whether an MCP message calls a connection's tool only to close what Famulen
+/// started itself.
+async fn closes_own(
+    permissions: &crate::permissions::Permissions,
+    server: &str,
+    message: &Value,
+) -> bool {
+    message["method"] == "tools/call"
+        && permissions
+            .closes_own(
+                server,
+                message
+                    .pointer("/params/name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                message.pointer("/params/arguments").unwrap_or(&Value::Null),
+            )
+            .await
 }
 
 fn ask_outward_connection<S>(
@@ -1856,6 +1881,81 @@ mod tests {
         let message = |method: &str| serde_json::json!({ "method": method, "params": { "name": "send_message" } });
         assert!(ask_outward_connection(&turn.0, "gmail", &message("tools/call")).is_some());
         assert!(ask_outward_connection(&turn.0, "gmail", &message("tools/list")).is_none());
+    }
+
+    /// Whether the secretary's call of `tool` on `session`, made as Claude
+    /// Code makes it in `turn`, is held for the owner.
+    async fn held_on_arrival(
+        (services, audience): (Services<&'static crate::slack::fake::FakeSlack>, Audience),
+        session: &str,
+    ) -> bool {
+        let dir = crate::notebook::testing::TempDir::new("session-own-session");
+        let shows = dir.path().join("shows");
+        std::fs::write(&shows, r#"{ "state": "idle", "turns": [] }"#).unwrap();
+        let mut services = services;
+        let gateway = crate::permissions::test_gateway(
+            famulen_gateway::store::Store::open_in_memory().unwrap(),
+        )
+        .with_definitions(
+            None,
+            &[(
+                "adroit.toml".into(),
+                crate::permissions::CLOSING_ADROIT.into(),
+            )],
+        );
+        // As Famulen runs: Adroit is asked as a worker whether the session
+        // went on.
+        gateway
+            .grant(
+                crate::permissions::WORKER,
+                famulen_gateway::ANY,
+                famulen_gateway::ANY,
+            )
+            .unwrap();
+        let p = Permissions::new(services.store.clone(), gateway.clone());
+        p.record_own_tools(&Tools.list()).unwrap();
+        services.permissions = p.clone();
+        services.gateway = Some(gateway);
+        let values = [("shows".to_owned(), shows.to_str().unwrap().to_owned())];
+        let adroit = p
+            .gateway()
+            .add_defined("adroit", values.into(), None)
+            .unwrap();
+        p.gateway().read_tools(&adroit.id).await.unwrap();
+        let runs = crate::workers::Runs::new(services.store.clone());
+        let run = runs.begin("t", &Default::default()).unwrap().id;
+        runs.through(run, &adroit.id).unwrap();
+        runs.running(run, "ours").unwrap();
+        runs.ending(run, crate::workers::Outcome::Done, "r")
+            .unwrap();
+        runs.ended(run).unwrap();
+        let message = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "end_session", "arguments": { "session": session } } });
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let request = ControlRequest::McpMessage {
+            server_name: adroit.id.clone(),
+            message,
+        };
+        answer("r1".into(), request, &tx, &Arc::new(services), &audience);
+        rx.recv().await.unwrap();
+        !p.gateway().held_tickets().unwrap().is_empty()
+    }
+
+    #[tokio::test]
+    async fn the_secretary_ends_a_session_famulen_started_unasked_unless_something_else_asks() {
+        let owner = || in_turn(crate::input::Sender::Owner, slack(false));
+        assert!(!held_on_arrival(owner(), "ours").await);
+        assert!(held_on_arrival(owner(), "the-owners").await);
+        // A turn that takes in words from outside asks of anything it does
+        // there, and so of closing Famulen's own session.
+        let lookout = in_turn(
+            crate::input::Sender::System,
+            crate::input::Source::Lookout {
+                item: 1,
+                source: "1".into(),
+            },
+        );
+        assert!(held_on_arrival(lookout, "ours").await);
     }
 
     #[test]

@@ -237,7 +237,10 @@ fn open_app_on(config: &Config, store: Store) -> anyhow::Result<App> {
         crate::gateway::ANY,
         crate::gateway::ANY,
     )?;
+    // What a run asks is judged by when its session is closed.
+    let sights = crate::workers::Sights::new(store.clone());
     let permissions = Permissions::new(store.clone(), gateway.clone())
+        .with_sights(sights.clone())
         .with_memory_dir(config.memory_dir())
         .with_notebook_dir(config.notebook_dir())
         .with_sealed(sealed_places(config)?, config.workdir());
@@ -288,6 +291,7 @@ fn open_app_on(config: &Config, store: Store) -> anyhow::Result<App> {
             kept_from_workers(config)?,
         )
         .with_home(config.data_dir.clone())
+        .with_sights(sights)
         .with_finishing(config.workers_finishing.clone()),
         lookout: lookout.clone(),
         triage: crate::triage::Triage::new(store.clone()),

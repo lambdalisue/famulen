@@ -227,7 +227,7 @@ impl Sights {
 
     /// What a run Famulen runs itself waits on the owner for, or that it
     /// waits on them no more.
-    pub(super) fn owe(&self, run: i64, question: Option<Value>) {
+    pub(crate) fn owe(&self, run: i64, question: Option<Value>) {
         let mut all = self.lock();
         if question.is_none() && !all.runs.contains_key(&run) {
             return;

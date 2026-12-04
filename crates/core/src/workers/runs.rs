@@ -383,6 +383,22 @@ impl Runs {
         Ok(open)
     }
 
+    /// The runs, over or not, that were started on this Adroit session
+    /// through this connection, oldest first.
+    pub fn started_on(&self, connection: &str, session: &str) -> anyhow::Result<Vec<Run>> {
+        if connection.is_empty() || session.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.store.conn();
+        let mut statement = conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM worker_runs WHERE connection = ?1 AND session = ?2 ORDER BY id"
+        ))?;
+        let runs = statement
+            .query_map([connection, session], read)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(runs)
+    }
+
     /// Keep who delegated a task and in which workgroup, unless what it orders
     /// is what was kept before. Returns whether it was kept.
     pub fn delegated(

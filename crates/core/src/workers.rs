@@ -159,6 +159,12 @@ impl Workers {
         }
     }
 
+    /// See runs through `sights`, which others that judge by what a run asks
+    /// share.
+    pub fn with_sights(self, sights: Sights) -> Self {
+        Self { sights, ..self }
+    }
+
     /// Run work directly as `direct` says.
     pub fn with_direct(self, direct: Direct) -> Self {
         Self { direct, ..self }

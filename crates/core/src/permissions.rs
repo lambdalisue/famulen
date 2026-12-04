@@ -184,6 +184,8 @@ pub struct Permissions {
     memory_dir: Option<PathBuf>,
     notebook_dir: Option<PathBuf>,
     sealed: Sealed,
+    /// What the workers see of their runs, such as what a session asks.
+    sights: crate::workers::Sights,
 }
 
 impl Permissions {
@@ -191,6 +193,7 @@ impl Permissions {
     /// connections and their permissions.
     pub fn new(store: Store, gateway: Gateway) -> Self {
         Self {
+            sights: crate::workers::Sights::new(store.clone()),
             store,
             connections: crate::connections::Connections::new(gateway.store().clone()),
             gateway,
@@ -198,6 +201,12 @@ impl Permissions {
             notebook_dir: None,
             sealed: Sealed::default(),
         }
+    }
+
+    /// Judge by what the workers see of their runs through `sights`, the same
+    /// the workers keep.
+    pub fn with_sights(self, sights: crate::workers::Sights) -> Self {
+        Self { sights, ..self }
     }
 
     /// Refuse built-in tools that would reach `places`, whatever the permissions
@@ -508,6 +517,83 @@ impl Permissions {
                 .is_some_and(|c| crate::workers::adroit::is_adroit(&c))
     }
 
+    /// Whether a call of a connection's tool only closes what Famulen started
+    /// itself: it ends or interrupts an Adroit session that a delegated task
+    /// was run in through this connection, whose runs are all over, which has
+    /// not gone on since, and of which nothing waits on the owner. Then the
+    /// confirm its definition gives the tool by default is not asked; one the
+    /// owner chose is. Adroit is asked whether the session went on, and when
+    /// it cannot tell, the owner is asked.
+    pub async fn closes_own(&self, connection: &str, tool: &str, input: &Value) -> bool {
+        if !crate::workers::adroit::CLOSE.contains(&tool)
+            || !self
+                .connections
+                .get(connection)
+                .ok()
+                .flatten()
+                .is_some_and(|c| crate::workers::adroit::is_adroit(&c))
+        {
+            return false;
+        }
+        let session = input["session"].as_str().unwrap_or_default();
+        let last = match self.started_and_settled(connection, tool, session) {
+            Ok(Some(last)) => last,
+            Ok(None) => return false,
+            Err(error) => {
+                tracing::warn!(%error, "could not read whether Famulen started the session; asking");
+                return false;
+            }
+        };
+        match crate::workers::adroit::goes_on(&self.gateway, connection, &last).await {
+            Ok(goes_on) => !goes_on,
+            Err(error) => {
+                tracing::debug!(%error, "could not read whether the session went on; asking");
+                false
+            }
+        }
+    }
+
+    /// The last of the delegated runs started on the session, when the owner
+    /// chose no permission of the tool, all of them are over, and nothing of
+    /// them waits on the owner: an answer in the session, even one asked
+    /// after the run ended, the approval of its start, or what to do about
+    /// its unfinished plan. Closing it then would take the question away
+    /// before they answer it.
+    fn started_and_settled(
+        &self,
+        connection: &str,
+        tool: &str,
+        session: &str,
+    ) -> anyhow::Result<Option<crate::workers::Run>> {
+        use crate::workers::State;
+        if self
+            .gateway_permissions()
+            .chosen(connection, tool)?
+            .is_some()
+        {
+            return Ok(None);
+        }
+        let runs = crate::workers::Runs::new(self.store.clone());
+        let started = runs.started_on(connection, session)?;
+        let held = |ticket: Option<i64>| -> anyhow::Result<bool> {
+            Ok(match ticket {
+                Some(id) => self.gateway.ticket(id)?.is_some_and(|t| t.status == "held"),
+                None => false,
+            })
+        };
+        for run in &started {
+            if run.state != State::Ended
+                || held(run.ticket)?
+                || held(runs.stall(run.id)?.map(|s| s.ticket))?
+                || !crate::workers::adroit::held_for(&self.gateway, &self.sights, connection, run)?
+                    .is_empty()
+            {
+                return Ok(None);
+            }
+        }
+        Ok(started.into_iter().last())
+    }
+
     /// The answer to an MCP message that calls a tool which starts an agent;
     /// `None` for any other message.
     pub fn refused_launch(&self, server: &str, message: &Value) -> Option<Value> {
@@ -763,6 +849,56 @@ pub(crate) fn test_gateway(store: famulen_gateway::store::Store) -> Gateway {
     gateway
 }
 
+/// Adroit as far as closing a session goes, telling how one stands from
+/// a file.
+#[cfg(test)]
+pub(crate) const CLOSING_ADROIT: &str = r#"
+format = 1
+id = "adroit"
+name = "Adroit"
+
+[account]
+shows = { label = "Shows" }
+
+[transport.command]
+program = "perl"
+
+[[commands]]
+name = "read_session"
+description = "Read it."
+args = ["-e", "open my $f, '<', shift or die; print <$f>", "--", "{account.shows}"]
+read_only = true
+
+[[commands]]
+name = "end_session"
+description = "End it."
+args = ["-e", "print q({})"]
+destructive = true
+
+[[commands]]
+name = "interrupt_session"
+description = "Interrupt it."
+args = ["-e", "print q({})"]
+destructive = true
+
+[[commands]]
+name = "send_to_session"
+description = "Tell it."
+args = ["-e", "print q({})"]
+
+[[commands]]
+name = "put_question"
+description = "Answer it."
+args = ["-e", "print q({})"]
+
+[permissions]
+read_session = "allow"
+end_session = "confirm"
+interrupt_session = "confirm"
+send_to_session = "confirm"
+put_question = "confirm"
+"#;
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -996,6 +1132,169 @@ mod tests {
             listed["result"]["tools"],
             json!([{ "name": "send_to_session" }])
         );
+    }
+
+    #[tokio::test]
+    async fn the_secretary_ends_an_adroit_session_famulen_started_without_asking_and_asks_of_any_other()
+     {
+        let dir = crate::notebook::testing::TempDir::new("permissions-own-session");
+        let services = dir.path().join("gateway/services");
+        std::fs::create_dir_all(&services).unwrap();
+        std::fs::write(services.join("adroit.toml"), CLOSING_ADROIT).unwrap();
+        let app = crate::runtime::testing::app(dir.path());
+        let shows = dir.path().join("shows");
+        let show = |session: Value| std::fs::write(&shows, session.to_string()).unwrap();
+        show(json!({ "state": "idle", "turns": [] }));
+        let values = [("shows".to_owned(), shows.to_str().unwrap().to_owned())];
+        let add = || {
+            app.gateway
+                .add_defined("adroit", values.clone().into(), None)
+                .unwrap()
+        };
+        let (adroit, other) = (add(), add());
+        for c in [&adroit, &other] {
+            app.gateway.read_tools(&c.id).await.unwrap();
+        }
+        let runs = &app.workers.runs;
+        let run = runs.begin("t", &Default::default()).unwrap().id;
+        runs.through(run, &adroit.id).unwrap();
+        runs.running(run, "ours").unwrap();
+        runs.ending(run, crate::workers::Outcome::Done, "r")
+            .unwrap();
+        runs.ended(run).unwrap();
+        let p = &app.permissions;
+        // As a call of the secretary's model reaches the gateway.
+        let judged = async |connection: &str, tool: &str, session: &str| {
+            let input = json!({ "session": session });
+            let call = Call {
+                waive: p.closes_own(connection, tool, &input).await,
+                ..Call::new(SECRETARY, connection, tool, input)
+            };
+            p.gateway().judge(&call).unwrap()
+        };
+        let held = |v: Verdict| matches!(v, Verdict::Hold(_));
+        let allowed = |v: Verdict| matches!(v, Verdict::Allow { .. });
+
+        for tool in ["end_session", "interrupt_session"] {
+            assert!(allowed(judged(&adroit.id, tool, "ours").await), "{tool}");
+            assert!(held(judged(&adroit.id, tool, "the-owners").await), "{tool}");
+            assert!(held(judged(&other.id, tool, "ours").await), "{tool}");
+            assert!(held(judged(&adroit.id, tool, "").await), "{tool}");
+        }
+        let Verdict::Hold(asked) = judged(&adroit.id, "send_to_session", "ours").await else {
+            panic!("telling a session something is asked of the owner");
+        };
+
+        // While the run is not over, or anything of it waits on the owner,
+        // closing it is asked too.
+        for state in [
+            crate::workers::State::Running,
+            crate::workers::State::Waiting,
+        ] {
+            runs.stand(run, state).unwrap();
+            assert!(
+                held(judged(&adroit.id, "end_session", "ours").await),
+                "{state:?}"
+            );
+        }
+        runs.ended(run).unwrap();
+        runs.keep_stall(run, asked.id, 1).unwrap();
+        assert!(
+            held(judged(&adroit.id, "end_session", "ours").await),
+            "stalled"
+        );
+        assert!(p.gateway().withdraw_ticket(asked.id).unwrap());
+        assert!(allowed(judged(&adroit.id, "end_session", "ours").await));
+
+        // A question the session asked after the run was over, put to the
+        // owner by the secretary.
+        let Verdict::Hold(question) = p
+            .gateway()
+            .judge(&Call {
+                decides: Some(json!({ "id": "q1", "kind": "question" })),
+                ..Call::new(
+                    SECRETARY,
+                    &adroit.id,
+                    "put_question",
+                    json!({ "session": "ours", "question": "q1" }),
+                )
+            })
+            .unwrap()
+        else {
+            panic!("answering a session is asked of the owner");
+        };
+        assert!(
+            held(judged(&adroit.id, "end_session", "ours").await),
+            "asks"
+        );
+        assert!(p.gateway().withdraw_ticket(question.id).unwrap());
+        assert!(allowed(judged(&adroit.id, "end_session", "ours").await));
+        // One that names the session otherwise is told by the question the
+        // session was last seen to ask.
+        app.workers
+            .sights
+            .owe(run, Some(json!({ "id": "q2", "kind": "question" })));
+        let Verdict::Hold(question) = p
+            .gateway()
+            .judge(&Call {
+                decides: Some(json!({ "id": "q2", "kind": "question" })),
+                ..Call::new(
+                    SECRETARY,
+                    &adroit.id,
+                    "put_question",
+                    json!({ "session": "our", "question": "q2" }),
+                )
+            })
+            .unwrap()
+        else {
+            panic!("answering a session is asked of the owner");
+        };
+        assert!(
+            held(judged(&adroit.id, "end_session", "ours").await),
+            "named otherwise"
+        );
+        assert!(p.gateway().withdraw_ticket(question.id).unwrap());
+        app.workers.sights.owe(run, None);
+        assert!(allowed(judged(&adroit.id, "end_session", "ours").await));
+
+        // The owner took the session up after the run was over, or it is at
+        // work: it is no longer only Famulen's.
+        let ended_at = runs.get(run).unwrap().unwrap().ended_at.unwrap();
+        show(json!({ "state": "idle", "turns": [
+            { "began_ms": (ended_at + 5) * 1000, "last_ms": (ended_at + 9) * 1000, "prompt": "続けて" }
+        ] }));
+        assert!(
+            held(judged(&adroit.id, "end_session", "ours").await),
+            "went on"
+        );
+        show(json!({ "state": "working", "turns": [] }));
+        assert!(
+            held(judged(&adroit.id, "interrupt_session", "ours").await),
+            "at work"
+        );
+        // What Adroit cannot tell is asked.
+        std::fs::remove_file(&shows).unwrap();
+        assert!(
+            held(judged(&adroit.id, "end_session", "ours").await),
+            "unread"
+        );
+        show(json!({ "state": "idle", "turns": [] }));
+        assert!(allowed(judged(&adroit.id, "end_session", "ours").await));
+
+        // What the owner chose of the tool themselves stands.
+        let scope = format!("conn:{}", adroit.id);
+        p.set_scoped("owner", &scope, "end_session", Some(Permission::Confirm))
+            .unwrap();
+        assert!(
+            held(judged(&adroit.id, "end_session", "ours").await),
+            "chosen"
+        );
+        p.set_scoped("owner", &scope, "end_session", Some(Permission::Forbid))
+            .unwrap();
+        assert!(matches!(
+            judged(&adroit.id, "end_session", "ours").await,
+            Verdict::Deny { .. }
+        ));
     }
 
     #[tokio::test]
