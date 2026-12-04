@@ -643,7 +643,7 @@ async fn read_through<S: Slack>(
 }
 
 /// The bundled service definition a connection is reached by.
-fn defined_as(connection: &Connection) -> Option<&str> {
+pub(super) fn defined_as(connection: &Connection) -> Option<&str> {
     match &connection.transport {
         Transport::Defined { definition, .. } => Some(definition),
         _ => None,

@@ -66,12 +66,12 @@ pub(crate) fn listed(reason: &str) -> Vec<&str> {
 /// How each line of what was read begins, after the first.
 const LISTED: &str = "- ";
 
-/// Why the owner is asked about what was read: what is about to be said, a
-/// line of what was read, and all of it when the line leaves some out.
+/// Why the owner is asked about what was read: where it goes, the riskiest of
+/// what may leak there, and all that was read when the line leaves some out.
 fn why_read(about: &str, taints: &BTreeSet<Taint>) -> String {
     let told = told::told(taints);
     let list: String = told.list.iter().map(|l| format!("\n{LISTED}{l}")).collect();
-    format!("{MARK}{about}。{}を読んだ。{list}", told.line)
+    format!("{MARK}{about}。漏れうるもの：{}。{list}", told.line)
 }
 
 /// What is about to be said, as the reader reads it.
@@ -205,10 +205,26 @@ impl<S: Slack> Gate<'_, S> {
     /// A turn that read nothing is asked of when what it sends tells memory
     /// written in confidence, which its session may have been handed.
     pub(crate) async fn asks_outside(&self, server: &str, input: &Value) -> Option<Asking> {
+        self.asks_through(server, input, true).await
+    }
+
+    /// As [`Self::asks_outside`], for a call Famulen makes to a connection's
+    /// API for the secretary. Its path says where it goes, so no field of what
+    /// it sends names a repository it is let go to or read from.
+    pub(crate) async fn asks_api(&self, server: &str, input: &Value) -> Option<Asking> {
+        self.asks_through(server, input, false).await
+    }
+
+    /// `by_tool` when the call is one of the connection's own tools, whose
+    /// `owner` and `repo` name the repository it is of.
+    async fn asks_through(&self, server: &str, input: &Value, by_tool: bool) -> Option<Asking> {
+        let repository = by_tool.then(|| sources::repository_of(input)).flatten();
+        let to = self.repository_to(server, repository.as_deref());
+        let through = format!("「{}」を通じてほかの人に届く", self.called(server));
         let asking = |taints: BTreeSet<Taint>, read: String| Asking {
-            why: format!("{MARK}ほかの人に届く。{read}。"),
+            why: format!("{MARK}{through}。{read}。"),
             workspace: server.to_owned(),
-            channel: String::new(),
+            channel: to.clone(),
             taints,
         };
         let unsure = |error: anyhow::Error| {
@@ -218,13 +234,19 @@ impl<S: Slack> Gate<'_, S> {
                 "このターンで読んだものを確かめられなかった".into(),
             ))
         };
-        match self.read_before(server, input).await {
+        match self
+            .read_before(server, repository.as_deref(), &to, input)
+            .await
+        {
             // It is asked of, so that the pass the owner's answer gave is used up.
             Ok((taints, covered)) if covered.exact => {
                 Some(asking(taints, "承認された呼び出し".into()))
             }
             Ok((taints, covered)) if taints.is_empty() => {
-                match self.tells_handed(server, input).await {
+                match self
+                    .tells_handed(server, repository.as_deref(), input)
+                    .await
+                {
                     Ok(None) => None,
                     Ok(Some(why)) => {
                         let earlier = BTreeSet::from([Taint::earlier()]);
@@ -233,10 +255,14 @@ impl<S: Slack> Gate<'_, S> {
                     Err(error) => unsure(error),
                 }
             }
+            // What the owner let go to that repository already. Any other call
+            // may name whom it reaches anywhere in what it sends, so it is
+            // asked each time.
+            Ok((taints, covered)) if !to.is_empty() && taints.is_subset(&covered.taints) => None,
             Ok((taints, _)) => Some(Asking {
-                why: why_read("ほかの人に届く", &taints),
+                why: why_read(&through, &taints),
                 workspace: server.to_owned(),
-                channel: String::new(),
+                channel: to.clone(),
                 taints,
             }),
             Err(error) => unsure(error),
@@ -244,13 +270,17 @@ impl<S: Slack> Gate<'_, S> {
     }
 
     /// What of the memory written in confidence a connection's call tells.
-    async fn tells_handed(&self, server: &str, input: &Value) -> anyhow::Result<Option<String>> {
+    async fn tells_handed(
+        &self,
+        server: &str,
+        repository: Option<&str>,
+        input: &Value,
+    ) -> anyhow::Result<Option<String>> {
         let Some(row) = self.store.running_input()? else {
             anyhow::bail!("no turn is running");
         };
-        let repository = sources::repository_of(input);
         let confided = carried::confided(self.store, self.memory_dir, self.tz, row.id, |taint| {
-            !taint.came_by(server) && !taint.of_repository(server, repository.as_deref())
+            !taint.came_by(server) && !taint.of_repository(server, repository)
         })?;
         if confided.is_empty() {
             return Ok(None);
@@ -291,15 +321,16 @@ impl<S: Slack> Gate<'_, S> {
     async fn read_before(
         &self,
         server: &str,
+        repository: Option<&str>,
+        to: &str,
         input: &Value,
     ) -> anyhow::Result<(BTreeSet<Taint>, Covered)> {
         let Some(row) = self.store.running_input()? else {
             anyhow::bail!("no turn is running");
         };
         let mut taints = self.taints(row.id, &row.input).await?;
-        let repository = sources::repository_of(input);
-        taints.retain(|t| !t.came_by(server) && !t.of_repository(server, repository.as_deref()));
-        let covered = self.covered(row.id, &row.input, server, "", input)?;
+        taints.retain(|t| !t.came_by(server) && !t.of_repository(server, repository));
+        let covered = self.covered(row.id, &row.input, server, to, input)?;
         Ok((taints, covered))
     }
 
@@ -505,6 +536,29 @@ impl<S: Slack> Gate<'_, S> {
         }
     }
 
+    /// The GitHub repository a call goes to, the one place a connection's call
+    /// is known to reach whatever else it sends; empty for any other.
+    fn repository_to(&self, server: &str, repository: Option<&str>) -> String {
+        let github = self
+            .permissions
+            .connection(server)
+            .is_some_and(|c| sources::defined_as(&c) == Some("github"));
+        match (github, repository) {
+            (true, Some(repository)) => repository.to_owned(),
+            _ => String::new(),
+        }
+    }
+
+    /// What the owner calls a connection, or its id when they call it nothing.
+    fn called(&self, connection: &str) -> String {
+        let name = self.name_of(connection);
+        if name.is_empty() {
+            connection.to_owned()
+        } else {
+            name
+        }
+    }
+
     /// What the owner calls a connection.
     fn name_of(&self, connection: &str) -> String {
         self.permissions
@@ -569,7 +623,10 @@ impl<S: Slack> Gate<'_, S> {
         Ok(turns)
     }
 
-    /// What the owner already let be said there in these turns.
+    /// What the owner already let be said there in these turns, and in the
+    /// earlier turns of their conversation when the place is named: the model
+    /// still holds what it was let say there. What goes to a place no call
+    /// names is let go only for the turns the answer goes on.
     fn covered(
         &self,
         id: i64,
@@ -579,7 +636,22 @@ impl<S: Slack> Gate<'_, S> {
         call: &Value,
     ) -> anyhow::Result<Covered> {
         let mut covered = Covered::default();
-        for (id, _) in self.lineage(id, input)? {
+        let lineage: BTreeSet<i64> = self
+            .lineage(id, input)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        let mut turns = lineage.clone();
+        if !channel.is_empty()
+            && let Some(conversation) = taint::conversation_of(self.store, id)?
+        {
+            turns.extend(taint::inputs_of(self.store, conversation)?);
+        }
+        for id in turns {
+            // What the reader judged to tell something in confidence stands for
+            // all the conversation held then, not for what it reads later; so
+            // an approval of it goes on only for the turns the answer goes on.
+            let earlier_too = lineage.contains(&id);
             for disclosure in taint::disclosures_of(self.store, id)? {
                 if (disclosure.workspace.as_str(), disclosure.channel.as_str())
                     != (workspace, channel)
@@ -594,7 +666,12 @@ impl<S: Slack> Gate<'_, S> {
                 };
                 covered.exact |=
                     ticket.shown == *call && self.permissions.gateway().has_pass(ticket.id)?;
-                covered.taints.extend(disclosure.taints);
+                covered.taints.extend(
+                    disclosure
+                        .taints
+                        .into_iter()
+                        .filter(|t| earlier_too || t.kind != taint::Kind::Earlier),
+                );
             }
         }
         Ok(covered)
@@ -809,9 +886,16 @@ pub(crate) fn reaches_others(permissions: &Permissions, server: &str, tool: &str
     let reads = sources::words(tool)
         .next()
         .is_some_and(|verb| READING.contains(&verb.as_str()));
-    permissions
-        .always_asked(&format!("mcp__{server}__{tool}"))
-        .unwrap_or(true)
+    // A definition tells a tool that reaches other people from one that only
+    // cannot be undone, such as ending a session; a server's mark does not.
+    let marked = match permissions.gateway().reaches_beyond(server, tool) {
+        Ok(Some(open_world)) => open_world || famulen_gateway::permissions::asks_by_name(tool),
+        Ok(None) => permissions
+            .always_asked(&format!("mcp__{server}__{tool}"))
+            .unwrap_or(true),
+        Err(_) => true,
+    };
+    marked
         || (!reads
             && sources::words(tool).any(|word| TELLING.contains(&word.as_str()))
             && !permissions.only_reads(server, tool).unwrap_or(false))

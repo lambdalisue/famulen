@@ -122,6 +122,24 @@ impl Gateway {
         Ok(self.each_time(connection, tool)?.is_some())
     }
 
+    /// Whether a tool reaches beyond its service, to other people, as the
+    /// definition its connection is made from says (`open_world`). `None` for a
+    /// connection or a tool no definition tells of: one that cannot be undone
+    /// is marked so with the same mark, and cannot be told apart.
+    pub fn reaches_beyond(&self, connection: &str, tool: &str) -> anyhow::Result<Option<bool>> {
+        let Some(c) = self.sealed().get(connection)? else {
+            return Ok(None);
+        };
+        let Some(Ok(def)) = self.definition_of(&c) else {
+            return Ok(None);
+        };
+        let command = def.commands.iter().find(|t| t.name == tool);
+        let http = def.tools.iter().find(|t| t.name == tool);
+        Ok(command
+            .map(|t| t.open_world)
+            .or_else(|| http.map(|t| t.open_world)))
+    }
+
     /// What is being decided by a call the owner is asked of each time, as
     /// its reading tool tells it now; `None` for any other call.
     pub(super) async fn decided_by(
