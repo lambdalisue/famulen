@@ -28,6 +28,10 @@ pub const START: &str = "start_session";
 /// Its tools that start a session, whether anew or from an ended one. Neither
 /// the secretary nor a worker uses them.
 pub const LAUNCH: &[&str] = &[START, "resume_session"];
+/// Its tools that close a session and decide nothing in it: on a session
+/// Famulen started, the owner is not asked of them. Answering a session, or
+/// telling it something, still is: that is the owner's word.
+pub const CLOSE: &[&str] = &["end_session", "interrupt_session"];
 /// Its tools that answer what a session waits on the owner for.
 const PUT_QUESTION: &str = "put_question";
 /// Its tool that asks a session to go on.
@@ -635,8 +639,18 @@ fn withdraw<'a>(app: &App, held: impl IntoIterator<Item = &'a Ticket>) -> anyhow
 /// name a session otherwise than the run does, so what it was last seen to ask
 /// tells them too.
 fn held_of(app: &App, connection: &str, run: &Run) -> anyhow::Result<Vec<Ticket>> {
-    let seen = app.workers.sights.of(run.id).question.unwrap_or_default();
-    let mut held = app.gateway.held_tickets()?;
+    held_for(&app.gateway, &app.workers.sights, connection, run)
+}
+
+/// [`held_of`], read from `gateway` and what `sights` saw of the run.
+pub(crate) fn held_for(
+    gateway: &crate::gateway::Gateway,
+    sights: &super::Sights,
+    connection: &str,
+    run: &Run,
+) -> anyhow::Result<Vec<Ticket>> {
+    let seen = sights.of(run.id).question.unwrap_or_default();
+    let mut held = gateway.held_tickets()?;
     held.retain(|t| {
         t.connection == connection
             && t.shown["decides"]["id"].is_string()
@@ -938,15 +952,48 @@ fn unfinished(session: &Value) -> Option<String> {
     })
 }
 
+/// Whether the session of a run that ended is in a turn now or went on since,
+/// as Adroit tells it; whatever the run ended as, a turn after it counts.
+pub(crate) async fn goes_on(
+    gateway: &crate::gateway::Gateway,
+    connection: &str,
+    run: &Run,
+) -> anyhow::Result<bool> {
+    let input = json!({ "session": run.session, "turns": WATCHED_TURNS });
+    let session = tokio::time::timeout(
+        LOOKS_BACK_FOR,
+        read_through(gateway, connection, "read_session", input),
+    )
+    .await??;
+    let seen = Run {
+        outcome: match run.outcome {
+            Some(Ended::Done) => Some(Ended::Done),
+            _ => Some(Ended::Failed),
+        },
+        ..run.clone()
+    };
+    Ok(works(session["state"].as_str().unwrap_or_default()) || has_gone_on(&session, &seen))
+}
+
 /// Read something of Adroit. The owner is never asked of it: a read they
 /// keep to themselves fails instead.
 async fn read(app: &App, connection: &str, tool: &str, input: Value) -> anyhow::Result<Value> {
+    read_through(&app.gateway, connection, tool, input).await
+}
+
+/// [`read`] through `gateway`.
+async fn read_through(
+    gateway: &crate::gateway::Gateway,
+    connection: &str,
+    tool: &str,
+    input: Value,
+) -> anyhow::Result<Value> {
     let call = Call {
         never_ask: true,
         whole: true,
         ..Call::new(WORKER, connection, tool, input)
     };
-    match app.gateway.call(&call).await? {
+    match gateway.call(&call).await? {
         Outcome::Done(answer) if !answer.is_error => Ok(serde_json::from_str(&answer.text)?),
         Outcome::Done(answer) => anyhow::bail!("{tool}: {}", answer.text),
         Outcome::Held(_) => anyhow::bail!("{tool} was held"),

@@ -236,12 +236,14 @@ impl Gateway {
         self.serve(by, server, message).await
     }
 
-    /// [`Self::handle`] for a call made for `origin`, which its ticket keeps.
+    /// [`Self::handle`] for a call made for `origin`, which its ticket keeps;
+    /// `waive` lets it through a confirm permission, as [`Call::waive`] does.
     pub async fn handle_from(
         &self,
         origin: Option<String>,
         actor: &str,
         ask: Option<String>,
+        waive: bool,
         server: &str,
         message: &Value,
     ) -> Option<Value> {
@@ -249,6 +251,7 @@ impl Gateway {
             actor: actor.to_owned(),
             ask,
             origin,
+            waive,
             ..Call::default()
         };
         self.serve(by, server, message).await
