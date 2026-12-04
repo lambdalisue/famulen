@@ -39,6 +39,7 @@ export { default as folderOpen } from "@tabler/icons/outline/folder-open.svg?raw
 export { default as folderUp } from "@tabler/icons/outline/folder-up.svg?raw";
 export { default as home } from "@tabler/icons/outline/home.svg?raw";
 export { default as idBadge2 } from "@tabler/icons/outline/id-badge-2.svg?raw";
+export { default as keyboardHide } from "@tabler/icons/outline/keyboard-hide.svg?raw";
 export { default as layoutGrid } from "@tabler/icons/outline/layout-grid.svg?raw";
 export { default as listCheck } from "@tabler/icons/outline/list-check.svg?raw";
 export { default as listDetails } from "@tabler/icons/outline/list-details.svg?raw";

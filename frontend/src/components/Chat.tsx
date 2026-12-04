@@ -28,7 +28,7 @@ import { createStill } from "~/lib/still";
 import { called, createTalk, createTalks, forgetLast, go, lastOpen, NOTICES, openTalk, type Place, place, restorePlace, titleOf } from "~/lib/talks";
 import { createThread } from "~/lib/thread";
 import { useOwner } from "~/lib/owner";
-import { isNarrow, narrow } from "~/lib/viewport";
+import { isNarrow, isTouch, narrow } from "~/lib/viewport";
 import { selectedTask, selection, setSelection, view } from "~/lib/view";
 import { Button, Callout, EmptyState, ErrorState, Icon, IconButton, Keyed, LinkButton, SendTogether, Tag } from "~/components/ui";
 import { createResizer } from "~/components/ui/resize";
@@ -496,9 +496,11 @@ export default function Chat(props: { open: boolean; setOpen: (open: boolean) =>
   const sending = createSending();
   const submit = (e?: Event) => {
     e?.preventDefault();
-    sending.run(send);
+    // Only a hardware keyboard sends by keys: an on-screen one writes a new line.
+    const byKeys = e instanceof KeyboardEvent;
+    sending.run(() => send(byKeys));
   };
-  const send = async () => {
+  const send = async (byKeys = false) => {
     const body = text().trim();
     const files = attached.drafts();
     if (!body && files.length === 0) return;
@@ -524,6 +526,13 @@ export default function Chat(props: { open: boolean; setOpen: (open: boolean) =>
     const on = at.kind === "talk" ? at.id : to === undefined ? target() : undefined;
     const written = text();
     const about = selectedTask();
+    // The keyboard goes with what is sent, before the box is emptied under it.
+    // Unconfirmed on an iPhone, the suspicion is that iOS keeps an on-screen
+    // keyboard, and what it was composing, over a box whose text a script
+    // replaced, so that what is typed next lands nowhere until the box is
+    // tapped away and back. A keyboard on a desk, as one by a tablet that sent
+    // by its keys, stays.
+    if (isTouch() && !byKeys) say?.blur();
     try {
       const m = await api.console.send({
         text: body,
@@ -545,7 +554,12 @@ export default function Chat(props: { open: boolean; setOpen: (open: boolean) =>
       // The owner may have gone elsewhere meanwhile, where what is there stays.
       if (drafts.get(keyOf(at)) === written) drafts.delete(keyOf(at));
       if (place() !== at || workgroup() !== of) return;
-      if (text() === written) setText("");
+      if (text() === written) {
+        // Tapped again while it was on its way, the box is to be emptied under
+        // the keyboard once more.
+        if (isTouch() && !byKeys) say?.blur();
+        setText("");
+      }
       if (at.kind === "all") {
         if (to === undefined && m.conversation) setTarget(m.conversation);
       } else if (m.conversation) {
@@ -805,6 +819,18 @@ export default function Chat(props: { open: boolean; setOpen: (open: boolean) =>
               onKeyDown={(e) => {
                 if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit(e);
               }}
+            />
+            {/* iOS lets no page take away the bar with 完了 it lays over its
+                keyboard (w3c/editing#545); this puts the keyboard away within
+                reach of the thumb instead. chat.css shows it while the box is
+                written in by a finger. */}
+            <IconButton
+              icon={icons.keyboardHide}
+              label="キーボードをしまう"
+              variant="ghost"
+              class="hide-keys"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => say?.blur()}
             />
             <Button
               variant="primary"
