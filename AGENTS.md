@@ -49,6 +49,7 @@ holds one intent, with its spec and tests, and is merged once CI is green.
 | `crates/gateway/` | `famulen-gateway`: the gateway to outside services, usable without Famulen; its promises in `SPEC.md` |
 | `crates/gateway-cli/` | `famulen-gateway-cli`: the `famulen-gateway` command, for the owner to use a gateway directory without Famulen |
 | `crates/executor/` | `famulen-executor`: the process that is the parent of one agent and outlives Famulen; small, and knows nothing of agents |
+| `crates/engram/` | `famulen-engram`: a trial of a memory an LLM is taught as a tool, that grows lessons each night by replaying them on recorded episodes; usable without Famulen, its promises in `SPEC.md` |
 | `crates/cli/` | `famulen`: the binary |
 | `proto/` | the API's definition in protobuf |
 | `frontend/` | the console: a SolidStart app, its Playwright tests in `e2e/` |
@@ -95,6 +96,7 @@ Scoped Commits:
 | `gateway` | `crates/gateway/` |
 | `gateway-cli` | `crates/gateway-cli/` |
 | `executor` | `crates/executor/` |
+| `engram` | `crates/engram/` |
 | `proto` | `proto/` |
 | `console` | `frontend/` |
 | `deploy` | `Dockerfile`, `compose.yaml`, `.env.sample`, `contrib/` |

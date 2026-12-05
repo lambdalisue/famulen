@@ -1220,6 +1220,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "famulen-engram"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "ulid",
+]
+
+[[package]]
 name = "famulen-executor"
 version = "0.0.0"
 dependencies = [
