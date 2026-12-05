@@ -219,6 +219,8 @@ pub struct Services<S> {
     pub usage: Option<(crate::models::Models, crate::models::ModelSpec)>,
     /// Told of what the session does, to show it on the console.
     pub working: Option<crate::working::Working>,
+    /// Where an answer the secretary left unsaid is posted.
+    pub console: Option<crate::console_log::ConsoleLog>,
     /// Told when a turn ends, so inputs held for another workgroup go in.
     pub turn_ended: Option<Arc<tokio::sync::Notify>>,
     pub in_flight: InFlight,
@@ -251,8 +253,8 @@ impl<S: Slack + Clone> Services<S> {
         let memory_dir = memory_dir.into();
         let mut approvals =
             Approvals::new(slack.cloned(), store.clone(), permissions.clone(), owners);
-        if let Some(console) = console {
-            approvals = approvals.with_console(console);
+        if let Some(console) = &console {
+            approvals = approvals.with_console(console.clone());
         }
         Self {
             hub: Hub::new(tools),
@@ -264,6 +266,7 @@ impl<S: Slack + Clone> Services<S> {
             memory_dir,
             usage: None,
             working: None,
+            console,
             turn_ended: None,
             in_flight: InFlight::default(),
             gateway: None,
@@ -543,6 +546,12 @@ fn on_inbound<S: Slack + Clone + 'static>(
             {
                 tracing::warn!(%error, "could not mark what the turn wrote into the notebook");
             }
+            // Before it ends: it is linked to the turn's conversation.
+            if answers(services, audience)
+                && let Err(error) = say_left_unsaid(services, audience, is_error, &text)
+            {
+                tracing::warn!(%error, "could not post what the turn left unsaid");
+            }
             // A turn another process runs is not ended by this one's.
             if answers(services, audience)
                 && let Err(error) = end_turn(services, audience)
@@ -626,6 +635,92 @@ fn remember_session(conversations: &Conversations, audience: &Audience, session_
     {
         tracing::warn!(%error, "could not save the session id");
     }
+}
+
+/// Post the final text of a turn the owner asked for on the console, when it
+/// said nothing there: written in place of `post_message`, it would otherwise
+/// reach no one. Other inputs may rightly end in silence, and their final text
+/// is dropped as always.
+fn say_left_unsaid<S>(
+    services: &Services<S>,
+    audience: &Audience,
+    is_error: bool,
+    text: &str,
+) -> anyhow::Result<()> {
+    use crate::console_log::Who;
+    use crate::conversations::message_key;
+    let (Audience::Owner(_), Some(working), Some(console)) =
+        (audience, &services.working, &services.console)
+    else {
+        return Ok(());
+    };
+    if is_error || nothing_said(text) {
+        return Ok(());
+    }
+    let Some(row) = services.store.running_input()? else {
+        return Ok(());
+    };
+    let crate::input::Source::Console {
+        message,
+        workgroup,
+        reply_to,
+        ..
+    } = &row.input.source
+    else {
+        return Ok(());
+    };
+    if !working.unanswered(row.id) {
+        return Ok(());
+    }
+    let meta = serde_json::json!({ "workgroup": workgroup });
+    let to = match reply_to {
+        Some(_) => console.get(*message)?,
+        None => None,
+    };
+    let said = match &to {
+        Some(to) => console.reply(Who::Aide, text.trim(), meta, to)?,
+        None => console.add(Who::Aide, text.trim(), meta)?,
+    };
+    services.journal.record(
+        "turn",
+        format!("posted what was left unsaid as message #{}", said.id),
+    );
+    working.answered();
+    let mut keys = vec![message_key(said.id)];
+    keys.extend(said.thread().map(message_key));
+    services.conversations.link_to_running(keys)
+}
+
+/// The final text the secretary is told to write when it has nothing to say.
+pub(crate) const NOTHING_TO_SAY: &str = "なし";
+
+/// Whether a final text means there is nothing to say, as an empty one does.
+/// Beside the word the secretary is told to write, the forms it is likely to
+/// slip into are caught too.
+fn nothing_said(text: &str) -> bool {
+    const NOTHING: &[&str] = &[
+        NOTHING_TO_SAY,
+        "none",
+        "n/a",
+        "no reply",
+        "no response",
+        "nothing to say",
+        "nothing to send",
+        "nothing to post",
+        "特になし",
+        "返信なし",
+        "返事なし",
+        "返信不要",
+        "返事不要",
+        "送るものなし",
+        "送ることなし",
+    ];
+    let bare = text
+        .trim_matches(|c: char| {
+            c.is_whitespace() || "()（）[]［］「」『』【】.。、…・-—_*`'\"".contains(c)
+        })
+        .to_lowercase();
+    bare.is_empty() || NOTHING.contains(&bare.as_str())
 }
 
 fn end_turn<S>(services: &Services<S>, audience: &Audience) -> anyhow::Result<()> {
@@ -1539,6 +1634,169 @@ mod tests {
         );
         confirm(&answering);
         assert!(allowed(&answering, SEND, to("C1")).await);
+    }
+
+    /// Services in the turn of what the owner wrote on the console: as a
+    /// reply to the message before it when `reply` is set.
+    fn in_console_turn(
+        reply: bool,
+    ) -> (
+        Services<&'static crate::slack::fake::FakeSlack>,
+        Audience,
+        crate::console_log::Message,
+    ) {
+        use crate::console_log::{ConsoleLog, Who};
+        let (message, reply_to) = if reply {
+            let to = crate::input::ReplyTo {
+                message: 1,
+                thread: 1,
+                who: Who::Aide,
+                text: "先の話".into(),
+            };
+            (2, Some(to))
+        } else {
+            (1, None)
+        };
+        let source = crate::input::Source::Console {
+            message,
+            workgroup: "仕事".into(),
+            view: String::new(),
+            selection: None,
+            attached: Vec::new(),
+            reply_to,
+        };
+        let (mut services, audience) = in_turn(crate::input::Sender::Owner, source);
+        let console = ConsoleLog::new(services.store.clone());
+        let mut asked = console
+            .add(Who::Owner, "x", serde_json::json!({ "workgroup": "仕事" }))
+            .unwrap();
+        if reply {
+            let meta = serde_json::json!({ "workgroup": "仕事" });
+            asked = console.reply(Who::Owner, "x", meta, &asked).unwrap();
+        }
+        assert_eq!(asked.id, message);
+        let working = crate::working::Working::new(services.store.clone(), console.clone());
+        working.began(services.store.running_input().unwrap().unwrap().id);
+        services.working = Some(working);
+        services.console = Some(console);
+        (services, audience, asked)
+    }
+
+    fn turn_ended(is_error: bool, text: &str) -> Inbound {
+        Inbound::Result {
+            session_id: "s".into(),
+            is_error,
+            text: text.into(),
+            usage: Default::default(),
+            cached: Default::default(),
+            lost: false,
+        }
+    }
+
+    fn said_by_aide(services: &Services<&'static crate::slack::fake::FakeSlack>) -> Vec<String> {
+        let console = services.console.as_ref().unwrap();
+        console
+            .recent(10)
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.who == crate::console_log::Who::Aide)
+            .map(|m| m.text)
+            .collect()
+    }
+
+    #[test]
+    fn what_a_console_turn_left_unsaid_is_posted_as_its_answer() {
+        let (services, audience, asked) = in_console_turn(false);
+        let services = Arc::new(services);
+        let Audience::Owner(conversation) = audience else {
+            panic!("not the owner's")
+        };
+        let (tx, _rx) = mpsc::unbounded_channel();
+        on_inbound(
+            turn_ended(false, "\n明日の 10 時です。\n"),
+            &tx,
+            &services,
+            &audience,
+        );
+        let said = services.console.as_ref().unwrap().recent(10).unwrap();
+        let answer = said.last().unwrap();
+        assert_eq!(answer.who, crate::console_log::Who::Aide);
+        assert_eq!(answer.text, "明日の 10 時です。");
+        assert_eq!(answer.meta["workgroup"], "仕事");
+        assert_eq!(answer.thread(), None, "{answer:?}");
+        assert_eq!(
+            services.conversations.of_message(answer).unwrap(),
+            Some(conversation)
+        );
+        assert_ne!(asked.id, answer.id);
+        assert!(services.store.running().unwrap().is_none());
+    }
+
+    #[test]
+    fn what_a_reply_turn_left_unsaid_goes_into_its_thread() {
+        let (services, audience, asked) = in_console_turn(true);
+        let services = Arc::new(services);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        on_inbound(
+            turn_ended(false, "はい、そうします。"),
+            &tx,
+            &services,
+            &audience,
+        );
+        let said = services.console.as_ref().unwrap().recent(10).unwrap();
+        let answer = said.last().unwrap();
+        assert_eq!(answer.text, "はい、そうします。");
+        assert_eq!(answer.meta["reply_to"], asked.id);
+        assert_eq!(answer.thread(), asked.thread());
+    }
+
+    #[test]
+    fn a_console_turn_that_answered_or_left_nothing_posts_nothing_more() {
+        let answered = in_console_turn(false);
+        answered.0.working.as_ref().unwrap().answered();
+        let unsaid = [
+            "",
+            "  \n",
+            NOTHING_TO_SAY,
+            "なし\n",
+            "（返信なし）",
+            "送るものなし。",
+            "No reply.",
+            "[nothing to say]",
+        ];
+        let turns = std::iter::once((answered, false, "もう答えた".to_owned()))
+            .chain(unsaid.map(|text| (in_console_turn(false), false, text.to_owned())))
+            .chain(std::iter::once((
+                in_console_turn(false),
+                true,
+                "Not logged in · Please run /login".to_owned(),
+            )));
+        for ((services, audience, _), is_error, text) in turns {
+            let services = Arc::new(services);
+            let (tx, _rx) = mpsc::unbounded_channel();
+            on_inbound(turn_ended(is_error, &text), &tx, &services, &audience);
+            assert_eq!(said_by_aide(&services), Vec::<String>::new(), "{text:?}");
+            assert!(services.store.running().unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn what_a_turn_of_another_input_left_unsaid_is_dropped() {
+        let (mut services, audience) = in_turn(crate::input::Sender::Owner, slack(false));
+        let console = crate::console_log::ConsoleLog::new(services.store.clone());
+        let working = crate::working::Working::new(services.store.clone(), console.clone());
+        working.began(services.store.running_input().unwrap().unwrap().id);
+        services.working = Some(working);
+        services.console = Some(console);
+        let services = Arc::new(services);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        on_inbound(
+            turn_ended(false, "Slack で答えた"),
+            &tx,
+            &services,
+            &audience,
+        );
+        assert_eq!(said_by_aide(&services), Vec::<String>::new());
     }
 
     #[test]
