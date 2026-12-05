@@ -248,3 +248,104 @@ fn work_without_a_workspace_naming_only_connections_tools_has_none_of_its_own() 
     let nothing = handed_tools(&order(""), false);
     assert!(nothing.iter().any(|t| t == "Read"), "{nothing:?}");
 }
+
+#[test]
+fn a_run_holds_the_notebook_once_it_is_read_to_it_or_quoted_to_it() {
+    let tmp = TempDir::new("notes-held");
+    let app = crate::runtime::testing::app(tmp.path());
+    put(&app, "memory/core.md", "the core");
+    let named = order(Reading::Named, &["memory/core.md"], &[]);
+    let notes = granted(&app, named.clone());
+    assert!(!holds(&app.store, &named, 7), "given, but nothing read yet");
+    read(&notes, "memory/core.md").unwrap();
+    assert!(holds(&app.store, &named, 7), "read to it");
+    forget_outside(&app.store, 7).unwrap();
+    assert!(!holds(&app.store, &named, 7), "forgotten with the run");
+
+    assert!(holds(&app.store, &order(Reading::Excerpt, &[], &[]), 8));
+    assert!(!holds(&app.store, &order(Reading::None, &[], &[]), 8));
+
+    let searched = order(Reading::Search, &[], &[MEMOS]);
+    let notes = granted(&app, searched.clone());
+    notes.answer(SEARCH, json!({ "text": "zebra" })).unwrap();
+    assert!(holds(&app.store, &searched, 7), "searched");
+}
+
+#[test]
+fn what_a_run_sends_out_is_asked_only_once_it_holds_the_notebook_and_read_others() {
+    use crate::workers::agent::{NOTEBOOK_THEN_OTHERS, outward_ask};
+    let tmp = TempDir::new("notes-outward");
+    let app = crate::runtime::testing::app(tmp.path());
+    put(&app, "memory/core.md", "the core");
+    let named = order(Reading::Named, &["memory/core.md"], &[]);
+    let ask = |tool: &str| outward_ask(&app, &named, 7, tool);
+    let notes = granted(&app, named.clone());
+
+    // Given the notebook, it read the web before reading the notebook.
+    note_outside(&app.store, 7).unwrap();
+    for tool in ["WebFetch", "WebSearch", "mcp__mail__send_message"] {
+        assert_eq!(ask(tool), None, "{tool}: it holds nothing of the notebook");
+    }
+    assert!(
+        read(&notes, "memory/core.md").is_err(),
+        "nor can it read it now"
+    );
+    assert_eq!(ask("WebFetch"), None);
+
+    // Another run read the notebook, then the web.
+    forget_outside(&app.store, 7).unwrap();
+    read(&notes, "memory/core.md").unwrap();
+    assert_eq!(ask("WebFetch"), None, "it has read nothing of others yet");
+    note_outside(&app.store, 7).unwrap();
+    for tool in ["WebFetch", "WebSearch", "mcp__mail__send_message"] {
+        assert_eq!(ask(tool).as_deref(), Some(NOTEBOOK_THEN_OTHERS), "{tool}");
+    }
+    assert_eq!(ask("Read"), None, "what stays here is not asked");
+
+    // Quoted the notebook in its request, it holds it from the start.
+    let quoted = order(Reading::Excerpt, &[], &[]);
+    forget_outside(&app.store, 8).unwrap();
+    note_outside(&app.store, 8).unwrap();
+    assert_eq!(
+        outward_ask(&app, &quoted, 8, "WebSearch").as_deref(),
+        Some(NOTEBOOK_THEN_OTHERS)
+    );
+}
+
+#[test]
+fn a_run_going_on_from_an_earlier_attempt_holds_the_notebook_it_was_given() {
+    use crate::workers::agent::{NOTEBOOK_THEN_OTHERS, outward_ask};
+    let tmp = TempDir::new("notes-again");
+    let app = crate::runtime::testing::app(tmp.path());
+    let named = order(Reading::Named, &["memory/core.md"], &[]);
+
+    // The first attempt reads nothing of the notebook before the web.
+    begin_reading(&app.store, &named, 9, 1).unwrap();
+    note_outside(&app.store, 9).unwrap();
+    assert_eq!(outward_ask(&app, &named, 9, "WebFetch"), None);
+
+    // The next may find what an earlier one wrote of it where it works: it
+    // reads its own files unasked, so what it sends out after the web is asked.
+    begin_reading(&app.store, &named, 10, 2).unwrap();
+    assert!(holds(&app.store, &named, 10), "held from the start");
+    assert!(
+        !read_outside(&app.store, 10),
+        "but it has read nothing of others"
+    );
+    assert_eq!(outward_ask(&app, &named, 10, "WebFetch"), None);
+    note_outside(&app.store, 10).unwrap();
+    for tool in ["WebFetch", "WebSearch", "mcp__mail__send_message"] {
+        assert_eq!(
+            outward_ask(&app, &named, 10, tool).as_deref(),
+            Some(NOTEBOOK_THEN_OTHERS),
+            "{tool}"
+        );
+    }
+    assert_eq!(outward_ask(&app, &named, 10, "Read"), None);
+
+    // Not given the notebook, there is none of it to hold.
+    let none = order(Reading::None, &[], &[]);
+    begin_reading(&app.store, &none, 11, 2).unwrap();
+    note_outside(&app.store, 11).unwrap();
+    assert_eq!(outward_ask(&app, &none, 11, "WebFetch"), None);
+}

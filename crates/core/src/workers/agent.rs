@@ -580,26 +580,9 @@ impl Job {
         Notes::new(self.app.clone(), self.run, self.order.clone())
     }
 
-    /// Whether what it read keeps the notebook from it, and what it sends out
-    /// from going unasked.
-    fn closed(&self) -> bool {
-        notebook::given(&self.order) && notebook::read_outside(&self.app.store, self.run)
-    }
-
-    /// Why a call of `tool` is asked of the owner once it is closed.
+    /// Why a call of `tool` is asked of the owner: see [`outward_ask`].
     fn ask_outward(&self, tool: &str) -> Option<String> {
-        if !self.closed() {
-            return None;
-        }
-        let outward = match split_tool(tool) {
-            Some((connection, tool)) => !matches!(
-                famulen_gateway::permissions::Permissions::new(self.app.gateway.store().clone())
-                    .marks_of(connection, tool),
-                Ok(marks) if marks.read_only == Some(true)
-            ),
-            None => notebook::web(tool),
-        };
-        outward.then(|| NOTEBOOK_THEN_OTHERS.to_owned())
+        outward_ask(&self.app, &self.order, self.run, tool)
     }
 
     /// `answer` to a use of `tool`, kept first when it lets the web be read.
@@ -642,7 +625,7 @@ impl Job {
         std::fs::create_dir_all(&dir)?;
         let mut made = Workdir(Some(dir.clone()));
         job.notes().readable(&run.order.files)?;
-        notebook::forget_outside(&app.store, run.id)?;
+        notebook::begin_reading(&app.store, &run.order, run.id, run.attempt)?;
         match &job.place {
             Some(place) => {
                 let direct = &app.workers.direct;
@@ -1957,6 +1940,25 @@ async fn follow(job: &Arc<Job>) -> Finish {
             }
         }
     }
+}
+
+/// Why a call of `tool` by run `run` of `order` is asked of the owner,
+/// whatever its permission: it sends out, and the run holds something of the
+/// notebook and has read what others wrote.
+pub(super) fn outward_ask(app: &App, order: &Order, run: i64, tool: &str) -> Option<String> {
+    let closed = notebook::holds(&app.store, order, run) && notebook::read_outside(&app.store, run);
+    if !closed {
+        return None;
+    }
+    let outward = match split_tool(tool) {
+        Some((connection, tool)) => !matches!(
+            famulen_gateway::permissions::Permissions::new(app.gateway.store().clone())
+                .marks_of(connection, tool),
+            Ok(marks) if marks.read_only == Some(true)
+        ),
+        None => notebook::web(tool),
+    };
+    outward.then(|| NOTEBOOK_THEN_OTHERS.to_owned())
 }
 
 /// How a run whose process is gone ended; `owed` when it waited on the owner
