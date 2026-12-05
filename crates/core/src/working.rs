@@ -89,6 +89,13 @@ impl Working {
         self.tell();
     }
 
+    /// Whether the turn of `input` has said nothing on the console yet. Of
+    /// another input's turn it cannot tell, and says no.
+    pub fn unanswered(&self, input: i64) -> bool {
+        let turn = self.turn();
+        turn.input == input && !turn.answered
+    }
+
     /// The secretary said something on Slack: an answer, unless the owner
     /// asked on the console, where posting is part of the work.
     pub fn said_on_slack(&self) -> anyhow::Result<()> {

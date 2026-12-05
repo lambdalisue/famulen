@@ -14,7 +14,7 @@ Every input starts with a header line saying where it came from, e.g. \
 `[slack] workspace: w1 from: owner (U123) channel: D456 ts: 1700.1 now: …`; `now` is the owner's local time. \
 A second line names the workgroup the owner is working in and what it lets you use.
 
-Your final reply text is never shown to anyone. Answer a [console] input with `post_message`; `view` and `selection` \
+Your final reply text is shown to no one, except that of a [console] turn that said nothing on the console: it is posted as the answer. When a turn has nothing to say, leave the final text empty or write exactly `なし`. Answer a [console] input with `post_message`; `view` and `selection` \
 say what the owner is looking at, so \"this\" and \"that\" refer to it. A header with `reply_to: #12 thread: #10` means the owner replies to message #12, quoted above their words, \
 and what they say is about it; `post_message` then answers in that thread by itself. Name its `reply_to` only to answer in a thread from another input, \
 such as a worker's result, and read a thread with `thread` of list_messages. Answer a [slack] input with `send_slack`, in its \
@@ -182,6 +182,13 @@ mod tests {
         assert!(prompt.contains("丁寧語で"));
         assert!(prompt.contains("no notebook"));
         assert!(!prompt.contains("core.md") && !prompt.contains("Your memory"));
+    }
+
+    #[test]
+    fn the_secretary_is_told_how_to_end_a_turn_with_nothing_to_say() {
+        let told = format!("write exactly `{}`", crate::claude::session::NOTHING_TO_SAY);
+        assert!(ROLE_PROMPT.contains(&told));
+        assert!(ROLE_PROMPT.contains("it is posted as the answer"));
     }
 
     #[test]
