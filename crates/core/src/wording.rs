@@ -496,6 +496,8 @@ pub fn deed_in_words(tool: &str, connection: Option<&Connection>) -> Option<Stri
 /// Where a call is made: the service it goes to, as the owner named it.
 pub fn place(tool: &str, connection: Option<&Connection>) -> String {
     match parts(tool).0 {
+        // A built-in tool that reads the web reaches it, not this machine.
+        None if matches!(tool, "WebFetch" | "WebSearch") => "ウェブ".into(),
         None => "この機械".into(),
         Some("famulen") => "Famulen".into(),
         Some(famulen_gateway::VAULT) => "金庫".into(),
@@ -735,6 +737,8 @@ mod tests {
         assert_eq!(place("mcp__google__send_message", Some(&mine)), "google");
         assert_eq!(place("mcp__gone__x", None), "gone");
         assert_eq!(place("Bash", None), "この機械");
+        assert_eq!(place("WebFetch", None), "ウェブ");
+        assert_eq!(place("WebSearch", None), "ウェブ");
         assert_eq!(place("mcp__famulen__delete_record", None), "Famulen");
         assert_eq!(place("vault.put", None), "金庫");
     }

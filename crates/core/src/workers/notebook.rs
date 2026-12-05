@@ -128,7 +128,39 @@ pub(super) fn read_outside(store: &Store, run: i64) -> bool {
 }
 
 pub(super) fn forget_outside(store: &Store, run: i64) -> anyhow::Result<()> {
-    store.clear_state(outside_key(run))
+    store.clear_state(outside_key(run))?;
+    store.clear_state(held_key(run))
+}
+
+/// Start afresh what is kept of what run `id` of `order` read. A run that goes
+/// on from an earlier attempt of the same work may find, where it works, what
+/// that one wrote of the notebook: given the notebook, it holds it from the
+/// start.
+pub(super) fn begin_reading(
+    store: &Store,
+    order: &Order,
+    id: i64,
+    attempt: u32,
+) -> anyhow::Result<()> {
+    forget_outside(store, id)?;
+    if attempt > 1 && given(order) {
+        store.set_state(held_key(id), "1")?;
+    }
+    Ok(())
+}
+
+fn held_key(run: i64) -> String {
+    format!("worker.notebook_held.{run}")
+}
+
+/// Whether something of the notebook is in what a run of `order` has before
+/// it: the request quotes it, it was read or searched for the run, or the run
+/// goes on from an earlier attempt (see [`begin_reading`]); so when that
+/// cannot be told. A run given the notebook that never reads it has
+/// nothing of it to let out.
+pub(super) fn holds(store: &Store, order: &Order, run: i64) -> bool {
+    order.notebook == Reading::Excerpt
+        || given(order) && !matches!(store.state(held_key(run)), Ok(None))
 }
 
 fn proposals_key(run: i64) -> String {
@@ -340,6 +372,11 @@ impl Notes {
             content: String,
         }
         let args: Args = serde_json::from_value(arguments)?;
+        // Kept before anything is read, so that no call made after it is
+        // judged as if the run held nothing of the notebook.
+        if name != PROPOSE {
+            self.app.store.set_state(held_key(self.run), "1")?;
+        }
         match name {
             READ => self.read(&args.path),
             SEARCH => self.search(&args.text),

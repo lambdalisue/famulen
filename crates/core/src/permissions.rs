@@ -366,6 +366,10 @@ impl Permissions {
     /// Decide one built-in call of a model run directly, refused when `refuse`
     /// says why. Judged as a worker's is; what would be asked of the owner
     /// is held for their answer, which the run waits for.
+    ///
+    /// `refuse` is what the run's bounds make of the call: a file tool they
+    /// let through reaches nothing but the run's own directories, so it is
+    /// neither weighed nor asked, unless there is `ask` or the owner forbade it.
     pub async fn decide_direct(
         &self,
         run: i64,
@@ -374,8 +378,19 @@ impl Permissions {
         refuse: Option<String>,
         ask: Option<String>,
     ) -> anyhow::Result<Decision> {
+        // An owner who chose to be asked of the tool is asked all the same.
+        let bounded = refuse.is_none()
+            && ask.is_none()
+            && crate::sealed::PATH_FIELDS
+                .iter()
+                .any(|(tool, _)| *tool == tool_name)
+            && !matches!(
+                self.gateway_permissions().chosen("", tool_name)?,
+                Some((Permission::Confirm, _))
+            );
         let call = Call {
             marks: Some(builtin_marks(tool_name)),
+            waive: bounded,
             refuse: refuse.or_else(|| {
                 split_tool(tool_name).map(|_| format!("{tool_name} was not handed to you."))
             }),
@@ -963,6 +978,59 @@ mod tests {
         assert!(!judged(1, "mail", "search_threads"), "once over");
         p.grant_job(1, &handed, crate::store::now() - 1).unwrap();
         assert!(!judged(1, "mail", "search_threads"), "past its time");
+    }
+
+    #[tokio::test]
+    async fn a_file_tool_its_bounds_let_through_is_used_by_a_run_without_asking() {
+        let p = permissions();
+        p.grant_job(1, &[], crate::store::now() + 60).unwrap();
+        let file = json!({ "file_path": at("/work/run-1/notes.md") });
+        let decide = |tool: &'static str, refuse: Option<String>, ask: Option<String>| {
+            p.decide_direct(1, tool, &file, refuse, ask)
+        };
+        for tool in ["Write", "Edit", "MultiEdit", "Read"] {
+            assert_eq!(
+                decide(tool, None, None).await.unwrap(),
+                Decision::Allow,
+                "{tool}"
+            );
+        }
+        assert!(
+            forbidden(
+                &decide(
+                    "Write",
+                    Some("outside the directories of this work".into()),
+                    None
+                )
+                .await
+                .unwrap()
+            ),
+            "what its bounds refuse is still refused"
+        );
+        assert!(
+            held(
+                &decide("Write", None, Some("asked here".into()))
+                    .await
+                    .unwrap()
+            ),
+            "a reason to ask is not waived"
+        );
+        assert!(
+            held(&decide("Bash", None, None).await.unwrap()),
+            "a shell command is still asked"
+        );
+        p.set_scoped("owner", BUILTINS, "Write", Some(Permission::Confirm))
+            .unwrap();
+        assert!(
+            held(&decide("Write", None, None).await.unwrap()),
+            "the owner who chose to be asked is asked"
+        );
+        p.set_scoped("owner", BUILTINS, "Write", Some(Permission::Forbid))
+            .unwrap();
+        assert!(
+            forbidden(&decide("Write", None, None).await.unwrap()),
+            "nor does it get past the owner's forbid"
+        );
     }
 
     #[tokio::test]
