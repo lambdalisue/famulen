@@ -66,6 +66,7 @@ fn it_is_started_with_nothing_but_what_it_was_handed() {
     assert_eq!(files["allowRead"], json!(["/w"]));
     let network = &settings["sandbox"]["network"];
     assert_eq!(network["deniedDomains"], json!(["127.0.0.1"]));
+    assert_eq!(network.get("allowedDomains"), None, "every host is asked");
     assert_eq!(network["allowUnixSockets"], json!([]));
     for open in ["allowLocalBinding", "allowAllUnixSockets"] {
         assert_eq!(network[open], false, "{open}");
@@ -77,6 +78,23 @@ fn it_is_started_with_nothing_but_what_it_was_handed() {
     for flag in ["--resume", "--include-partial-messages"] {
         assert!(!args.contains(&flag.to_owned()), "{flag}");
     }
+}
+
+#[test]
+fn the_hosts_its_shell_reaches_unasked_are_the_ones_it_was_given() {
+    let work = Work {
+        fence: Fence {
+            reachable: vec!["github.com".into()],
+            ..work().fence
+        },
+        ..work()
+    };
+    let args = Claude.launch(&work, None).unwrap().args;
+    let at = args.iter().position(|a| a == "--settings").unwrap();
+    let settings: Value = serde_json::from_str(&args[at + 1]).unwrap();
+    let network = &settings["sandbox"]["network"];
+    assert_eq!(network["allowedDomains"], json!(["github.com"]));
+    assert_eq!(network["deniedDomains"], json!(["127.0.0.1"]));
 }
 
 #[test]

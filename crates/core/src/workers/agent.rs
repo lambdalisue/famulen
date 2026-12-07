@@ -33,11 +33,18 @@ use crate::disclosure;
 use crate::gateway::NEEDS_OWNER;
 use crate::hub::{Hub, SERVER_NAME, failed};
 use crate::models::{Cli, ModelSpec, Role, Usage};
-use crate::permissions::{DELEGATE_INSTEAD, Decision, LAUNCHERS, Pass, job_actor, split_tool};
+use crate::permissions::{
+    DELEGATE_INSTEAD, Decision, LAUNCHERS, Pass, SANDBOX_NETWORK, job_actor, split_tool,
+};
 
 /// Why a worker holding the notebook is asked about what goes out.
 pub(crate) const NOTEBOOK_THEN_OTHERS: &str =
     "it was given the notebook and has since read what others wrote";
+
+/// Why its shell reaching a host is asked: it is none of those Famulen lets
+/// work on code reach unasked.
+pub(crate) const HOST_UNLISTED: &str =
+    "its shell reaches a host that is not among those work may reach unasked";
 
 /// How much may be kept of what a run writes and is written.
 const BYTES_LIMIT: u64 = 512 * 1024 * 1024;
@@ -580,6 +587,13 @@ impl Job {
         Notes::new(self.app.clone(), self.run, self.order.clone())
     }
 
+    /// Why a built-in call of `tool` is asked of the owner: what goes out
+    /// once it holds the notebook, or a host its shell reaches.
+    fn ask_why(&self, tool: &str) -> Option<String> {
+        self.ask_outward(tool)
+            .or_else(|| (tool == SANDBOX_NETWORK).then(|| HOST_UNLISTED.to_owned()))
+    }
+
     /// Why a call of `tool` is asked of the owner: see [`outward_ask`].
     fn ask_outward(&self, tool: &str) -> Option<String> {
         outward_ask(&self.app, &self.order, self.run, tool)
@@ -836,7 +850,10 @@ impl Job {
         needs.can.insert(Capability::AsksQuestions);
         let (instructions, fence, workdir) = match &self.place {
             Some(place) => {
-                let fence = direct::fence(kept, runs, place);
+                let fence = Fence {
+                    reachable: direct::reachable(&self.order),
+                    ..direct::fence(kept, runs, place)
+                };
                 (DIRECT_PROMPT, fence, place.directory.clone())
             }
             None => (WORKER_PROMPT, fence(kept, runs, &workdir), workdir),
@@ -964,7 +981,7 @@ impl Job {
                 match self
                     .app
                     .permissions
-                    .decide_direct(self.run, tool, input, refuse, self.ask_outward(tool))
+                    .decide_direct(self.run, tool, input, refuse, self.ask_why(tool))
                     .await
                 {
                     Ok(Decision::Allow) => return Answer::Allow,
