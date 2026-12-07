@@ -61,9 +61,13 @@ pub(super) fn full_names(order: &Order) -> Vec<String> {
         .collect()
 }
 
-/// Whether `tool` is a built-in one that reads and writes the web.
+/// Whether `tool` is a built-in one that reads and writes the web, its shell
+/// reaching a host of it included.
 pub(super) fn web(tool: &str) -> bool {
-    matches!(tool, "WebSearch" | "WebFetch")
+    matches!(
+        tool,
+        "WebSearch" | "WebFetch" | crate::permissions::SANDBOX_NETWORK
+    )
 }
 
 /// Whether work of `order` is given anything of the notebook.

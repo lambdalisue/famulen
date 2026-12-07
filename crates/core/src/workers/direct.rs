@@ -362,6 +362,33 @@ async fn clone_builds(place: &Place) -> anyhow::Result<()> {
 /// repository what jj and Git write for it; not what tells jj and Git of the
 /// repository what to run or where to find it, which would run as the owner
 /// the next time they use the checkout.
+/// The hosts of the web work on code fetches its code and what it builds
+/// with from. Each is one where what is sent leaves the name looked up
+/// with the host's own servers, and where nothing is written without a key
+/// the shell does not have.
+const REACHABLE: &[&str] = &[
+    "github.com",
+    "codeload.github.com",
+    "*.githubusercontent.com",
+    "crates.io",
+    "index.crates.io",
+    "static.crates.io",
+    "registry.npmjs.org",
+    "pypi.org",
+    "files.pythonhosted.org",
+    "proxy.golang.org",
+    "sum.golang.org",
+];
+
+/// The hosts work of `order` on code reaches without asking: none for work
+/// given anything of the notebook, whose every host is asked.
+pub(super) fn reachable(order: &Order) -> Vec<String> {
+    if super::notebook::given(order) {
+        return Vec::new();
+    }
+    REACHABLE.iter().map(|h| (*h).to_owned()).collect()
+}
+
 pub(super) fn fence(kept: &Kept, runs: &Path, place: &Place) -> Fence {
     let (jj, git) = (place.checkout.join(".jj"), place.checkout.join(".git"));
     Fence {
@@ -421,6 +448,8 @@ pub(super) fn fence(kept: &Kept, runs: &Path, place: &Place) -> Fence {
             .into_iter()
             .filter(|w| *w == place.workspace || w.exists())
             .collect(),
+        // Given by the work, as it may reach no host unasked.
+        reachable: Vec::new(),
     }
 }
 

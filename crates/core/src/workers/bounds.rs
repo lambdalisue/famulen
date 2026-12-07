@@ -9,8 +9,11 @@ use serde_json::Value;
 use super::Kept;
 use super::order::may_hand;
 use crate::paths::under;
-use crate::permissions::{DELEGATE_INSTEAD, LAUNCHERS, split_tool};
+use crate::permissions::{DELEGATE_INSTEAD, LAUNCHERS, SANDBOX_NETWORK, split_tool};
 use crate::sealed::{PATH_FIELDS, Sealed, literal_prefix, read_from, resolved};
+
+/// The built-in shells whose commands the sandbox lets reach a host.
+const SHELLS: &[&str] = &["Bash", "PowerShell"];
 
 #[derive(Debug, Clone)]
 pub(super) struct Bounds {
@@ -95,6 +98,9 @@ impl Bounds {
         if LAUNCHERS.contains(&tool) {
             return Some(DELEGATE_INSTEAD.to_owned());
         }
+        if tool == SANDBOX_NETWORK {
+            return self.refused_shell_host(input);
+        }
         if !self.hands(tool) {
             return Some(format!("{tool} was not handed to you for this work."));
         }
@@ -162,16 +168,52 @@ impl Bounds {
         let Ok(url) = url::Url::parse(text.trim()) else {
             return Some(format!("WebFetch: {text:?} cannot be told where it leads."));
         };
+        self.kept_host(&url)
+            .map(|host| format!("WebFetch: {host} is kept from you."))
+    }
+
+    /// Why its shell does not reach a host its sandbox asks about: no shell
+    /// was handed over, or the host is on this machine or cannot be told.
+    fn refused_shell_host(&self, input: &Value) -> Option<String> {
+        if !SHELLS.iter().any(|shell| self.hands(shell)) {
+            return Some(format!(
+                "{SANDBOX_NETWORK}: no shell was handed to you for this work."
+            ));
+        }
+        let text = input
+            .get("host")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let bare = text.trim_matches(['[', ']']);
+        // An address of IPv6 is told as one only in brackets.
+        let spelled = if bare.contains(':') {
+            format!("http://[{bare}]/")
+        } else {
+            format!("http://{bare}/")
+        };
+        let url = url::Url::parse(&spelled).ok().filter(|url| {
+            // Nothing but a host: no user, port or path read into it.
+            let host = url.host_str().unwrap_or_default();
+            host.trim_matches(['[', ']']) == bare.to_ascii_lowercase()
+                && url.port().is_none()
+                && url.username().is_empty()
+        });
+        let Some(url) = url else {
+            return Some(format!(
+                "{SANDBOX_NETWORK}: {text:?} cannot be told where it leads."
+            ));
+        };
+        self.kept_host(&url)
+            .map(|host| format!("{SANDBOX_NETWORK}: {host} is kept from you."))
+    }
+
+    /// The host of `url`, when it is on this machine, in the network it is
+    /// in, or one Famulen keeps from its workers.
+    fn kept_host(&self, url: &url::Url) -> Option<String> {
         let near = match url.host() {
             None => true,
             Some(url::Host::Ipv4(ip)) => is_near(ip),
-            Some(url::Host::Ipv6(ip)) => {
-                ip.is_loopback()
-                    || ip.is_unspecified()
-                    || ip.is_unique_local()
-                    || ip.is_unicast_link_local()
-                    || ip.to_ipv4_mapped().is_some_and(is_near)
-            }
+            Some(url::Host::Ipv6(ip)) => is_near_v6(ip),
             // A name without a dot is one of the network here.
             Some(url::Host::Domain(name)) => {
                 let name = name.trim_end_matches('.');
@@ -180,8 +222,7 @@ impl Bounds {
         };
         let bare = |host: &str| host.trim_matches(['[', ']', '.']).to_ascii_lowercase();
         let host = bare(url.host_str().unwrap_or_default());
-        (near || self.hosts.iter().any(|h| bare(h) == host))
-            .then(|| format!("WebFetch: {host} is kept from you."))
+        (near || self.hosts.iter().any(|h| bare(h) == host)).then_some(host)
     }
 
     /// Whether `place`, as it is folded, is or is inside something called
@@ -224,6 +265,14 @@ fn folded(path: &Path) -> PathBuf {
 fn is_near(ip: std::net::Ipv4Addr) -> bool {
     let shared = ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]);
     ip.is_loopback() || ip.is_unspecified() || ip.is_private() || ip.is_link_local() || shared
+}
+
+fn is_near_v6(ip: std::net::Ipv6Addr) -> bool {
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_unique_local()
+        || ip.is_unicast_link_local()
+        || ip.to_ipv4_mapped().is_some_and(is_near)
 }
 
 #[cfg(test)]
@@ -373,6 +422,39 @@ mod tests {
         for url in ["https://example.com/a", "http://93.184.216.34/"] {
             assert_eq!(read(url), None, "{url}");
         }
+    }
+
+    #[test]
+    fn a_shell_handed_over_reaches_hosts_of_the_web_and_none_of_this_machine_or_of_famulen() {
+        let dir = TempDir::new("bounds-shell-hosts");
+        let reach = |b: &Bounds, host: Value| b.refusal(SANDBOX_NETWORK, &json!({ "host": host }));
+        let shell = bounds(&dir, &["Bash"]);
+        for host in [
+            "github.com",
+            "objects.githubusercontent.com",
+            "93.184.216.34",
+        ] {
+            assert_eq!(reach(&shell, json!(host)), None, "{host}");
+        }
+        for host in [
+            json!("127.0.0.1"),
+            json!("localhost"),
+            json!("a.localhost"),
+            json!("::1"),
+            json!("192.168.1.2"),
+            json!("console"),
+            json!("FAMULEN.example.ts.net"),
+            json!(""),
+            json!(null),
+            json!(["github.com"]),
+        ] {
+            assert!(reach(&shell, host.clone()).is_some(), "{host}");
+        }
+        let no_shell = bounds(&dir, &["Read", "WebFetch"]);
+        assert!(
+            reach(&no_shell, json!("github.com")).is_some(),
+            "nothing reaches out through a shell not handed over"
+        );
     }
 
     #[cfg(windows)]
