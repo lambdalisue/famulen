@@ -220,6 +220,10 @@ fn args(work: &Work, resume: Option<&str>) -> Vec<String> {
         "allowUnixSockets": [],
         "allowAllUnixSockets": false,
     });
+    // Left out when there is none: every host is then asked about.
+    if !work.fence.reachable.is_empty() {
+        settings["sandbox"]["network"]["allowedDomains"] = json!(work.fence.reachable);
+    }
     put("--settings", settings.to_string());
     put("--append-system-prompt", work.instructions.clone());
     put("--disallowedTools", work.withheld.join(","));

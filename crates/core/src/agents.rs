@@ -131,6 +131,9 @@ pub struct Fence {
     /// Not connected to, whatever else is allowed; nor is a socket that is a
     /// file.
     pub hosts: Vec<String>,
+    /// Connected to by its shell without asking; any other host is asked of
+    /// whoever answers its calls.
+    pub reachable: Vec<String>,
 }
 
 /// How an agent's process is started.

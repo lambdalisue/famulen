@@ -148,6 +148,10 @@ const ADD_KEYLESS: &str = "add_keyless_connection";
 /// offers `PowerShell` on Windows.
 const ASKED_BUILTINS: &[&str] = &["Bash", "PowerShell"];
 
+/// What Claude Code asks before its shell reaches a host its sandbox does not
+/// let through, with the host as `{"host": ...}`.
+pub const SANDBOX_NETWORK: &str = "SandboxNetworkAccess";
+
 /// What a built-in tool says of itself, as the auto permission weighs it.
 pub fn builtin_marks(tool_name: &str) -> Marks {
     Marks {
@@ -1030,6 +1034,46 @@ mod tests {
         assert!(
             forbidden(&decide("Write", None, None).await.unwrap()),
             "nor does it get past the owner's forbid"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_host_a_runs_shell_reaches_is_asked_once_and_never_past_the_owners_forbid() {
+        let p = permissions();
+        p.grant_job(1, &[], crate::store::now() + 60).unwrap();
+        let host = json!({ "host": "example.org" });
+        let asked = || Some("its shell reaches a host".to_owned());
+        let decide = |refuse: Option<String>, ask: Option<String>| {
+            p.decide_direct(1, SANDBOX_NETWORK, &host, refuse, ask)
+        };
+        let Decision::Held(ticket) = decide(None, asked()).await.unwrap() else {
+            panic!("the owner is asked");
+        };
+        p.gateway
+            .answer_ticket(ticket, famulen_gateway::Answer::Approve)
+            .await
+            .unwrap();
+        assert_eq!(
+            p.take_direct_pass(1, ticket, SANDBOX_NETWORK, &host)
+                .unwrap(),
+            Pass::Taken,
+            "the owner's approval lets it through"
+        );
+        assert_eq!(
+            p.take_direct_pass(1, ticket, SANDBOX_NETWORK, &host)
+                .unwrap(),
+            Pass::Gone,
+            "once"
+        );
+        assert!(
+            forbidden(&decide(Some("kept from you".into()), asked()).await.unwrap()),
+            "what its bounds refuse is not asked"
+        );
+        p.set_scoped("owner", BUILTINS, SANDBOX_NETWORK, Some(Permission::Forbid))
+            .unwrap();
+        assert!(
+            forbidden(&decide(None, asked()).await.unwrap()),
+            "nor what the owner forbade"
         );
     }
 
