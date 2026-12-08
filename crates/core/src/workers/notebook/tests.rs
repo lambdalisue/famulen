@@ -297,7 +297,12 @@ fn what_a_run_sends_out_is_asked_only_once_it_holds_the_notebook_and_read_others
     read(&notes, "memory/core.md").unwrap();
     assert_eq!(ask("WebFetch"), None, "it has read nothing of others yet");
     note_outside(&app.store, 7).unwrap();
-    for tool in ["WebFetch", "WebSearch", "mcp__mail__send_message"] {
+    for tool in [
+        "WebFetch",
+        "WebSearch",
+        "SandboxNetworkAccess",
+        "mcp__mail__send_message",
+    ] {
         assert_eq!(ask(tool).as_deref(), Some(NOTEBOOK_THEN_OTHERS), "{tool}");
     }
     assert_eq!(ask("Read"), None, "what stays here is not asked");

@@ -462,3 +462,23 @@ async fn a_workspace_jj_knows_by_the_name_already_is_neither_made_over_nor_forgo
         "{told}"
     );
 }
+
+#[test]
+fn work_on_code_reaches_where_code_is_fetched_from_unasked_unless_given_the_notebook() {
+    let dir = TempDir::new("direct-reachable");
+    let plain = order(&checkout(&dir));
+    let hosts = reachable(&plain);
+    for host in ["github.com", "*.githubusercontent.com", "static.crates.io"] {
+        assert!(hosts.iter().any(|h| h == host), "{host}: {hosts:?}");
+    }
+    let given = Order {
+        notebook: super::super::order::Reading::Excerpt,
+        ..plain.clone()
+    };
+    assert_eq!(reachable(&given), Vec::<String>::new());
+    let reads = Order {
+        files: vec!["memory/core.md".into()],
+        ..plain
+    };
+    assert_eq!(reachable(&reads), Vec::<String>::new());
+}

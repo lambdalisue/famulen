@@ -237,6 +237,93 @@ async fn work_run_directly_waits_for_the_owner_in_a_workspace_of_its_own_and_end
     );
 }
 
+/// Its shell asks to reach a host of this machine, then one of the web, and
+/// writes down each answer. It ends only once told to, as what is kept of
+/// what a run read is forgotten when it ends.
+const REACHES_HOSTS: &str = r#"#!/bin/sh
+echo "$@" > DIR/args
+read -r init; read -r ask
+echo '{"type":"system","subtype":"init","session_id":"c1"}'
+echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"SandboxNetworkAccess","input":{"host":"127.0.0.1"}}}'
+read -r first; echo "$first" > DIR/first
+echo '{"type":"control_request","request_id":"r2","request":{"subtype":"can_use_tool","tool_name":"SandboxNetworkAccess","input":{"host":"example.org"}}}'
+read -r second; echo "$second" > DIR/second
+while [ ! -e DIR/end ]; do sleep 0.05; done
+echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
+read -r never
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_its_shell_reaches_beyond_where_code_is_fetched_from_waits_for_the_owner() {
+    let dir = TempDir::new("pool-direct-hosts");
+    let checkout = dir.path().join("src");
+    std::fs::create_dir_all(checkout.join(".jj/repo")).unwrap();
+    let checkout = checkout.canonicalize().unwrap();
+    let (mut app, _, _) = agent_app(
+        &dir,
+        &REACHES_HOSTS.replace("DIR", &dir.path().display().to_string()),
+        &[
+            ("Runner", "direct"),
+            ("Directory", &checkout.display().to_string()),
+        ],
+    );
+    app.workers = app.workers.clone().with_direct(Direct {
+        jj: install(&dir, "jj", JJ),
+        fenced: true,
+    });
+    let pool = Pool::new(app.clone(), Arc::new(Real::new(app.clone())));
+
+    until(&pool, "refused this machine", || {
+        !read(&dir, "first").is_empty()
+    })
+    .await;
+    assert!(
+        read(&dir, "first").contains("\"deny\""),
+        "{}",
+        read(&dir, "first")
+    );
+    let args = read(&dir, "args");
+    assert!(
+        args.contains("allowedDomains") && args.contains("github.com"),
+        "{args}"
+    );
+
+    let run = app.workers.runs.recent(1).unwrap().remove(0);
+    until(&pool, "asked of the owner", || {
+        direct_question(&app, &app.workers.runs.get(run.id).unwrap().unwrap())
+            .is_some_and(|q| q.id == "r2")
+    })
+    .await;
+    let asked = direct_question(&app, &run).unwrap();
+    let ticket = app.gateway.ticket(asked.ticket).unwrap().unwrap();
+    assert_eq!(ticket.tool, crate::permissions::SANDBOX_NETWORK);
+    assert!(read(&dir, "second").is_empty(), "nothing before the owner");
+    assert!(
+        !crate::workers::notebook::read_outside(&app.store, run.id),
+        "nothing of the web is read yet"
+    );
+
+    app.gateway
+        .answer_ticket(asked.ticket, Answer::Approve)
+        .await
+        .unwrap();
+    until(&pool, "allowed", || !read(&dir, "second").is_empty()).await;
+    assert!(
+        read(&dir, "second").contains("\"allow\""),
+        "{}",
+        read(&dir, "second")
+    );
+    assert!(
+        crate::workers::notebook::read_outside(&app.store, run.id),
+        "what its shell fetched is read as the web is"
+    );
+    std::fs::write(dir.path().join("end"), "").unwrap();
+    until(&pool, "over", || {
+        app.workers.runs.open().unwrap().is_empty()
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn work_without_a_workspace_asks_the_owner_in_a_directory_of_its_own_and_ends() {
     let dir = TempDir::new("pool-direct-plain");

@@ -63,6 +63,7 @@ fn work() -> Work {
             writable: vec![PathBuf::from("/src/.jj"), PathBuf::from("/data/notebook/x")],
             unwritable: vec![PathBuf::from("/src/.jj/repo/config.toml")],
             hosts: vec!["127.0.0.1".into()],
+            reachable: Vec::new(),
         },
         ..Work::default()
     }
